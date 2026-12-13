@@ -1,11 +1,13 @@
 """Offline provenance for the distribution actually executing this process."""
 
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from platform import python_version
 
 from viajante.sweep_config import get_sweep_config
 
 
+@lru_cache(maxsize=1)
 def package_version() -> str:
     try:
         return version("viajante")

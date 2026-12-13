@@ -414,7 +414,9 @@ def _error_result(text: str) -> Any:
 def _compact_blocks(result: Any) -> Any:
     """Re-serialize JSON text blocks without indentation. Keys and values are untouched."""
     if hasattr(result, "structured_content") and hasattr(result, "content"):
-        # MCP 2 returns a CallToolResult; the text blocks are what travels.
+        # Envelope tools build the text block and structuredContent together.
+        if result.structured_content is not None:
+            return result
         return result.model_copy(update={"content": _compact_blocks(list(result.content))})
     if isinstance(result, list):
         return [
@@ -493,8 +495,9 @@ def _app_html() -> str:
 def build_server():
     global _ROOM_RATES, _ENV_DEADLINE, _DeadlineSeconds
     from mcp.server.mcpserver import MCPServer
-    from mcp.types import ToolAnnotations
+    from mcp.types import CallToolResult, TextContent, ToolAnnotations
     from pydantic import BaseModel, BeforeValidator, ConfigDict, StrictFloat, StrictInt
+    from pydantic_core import to_json
 
     _ENV_DEADLINE = env_deadline_seconds()
     _DeadlineSeconds = Optional[Union[StrictInt, StrictFloat]]
@@ -516,6 +519,16 @@ def build_server():
 
     class GuideEnvelope(ToolEnvelope):
         guide: str
+
+    declared_fields: dict[str, frozenset[str]] = {}
+
+    def _compact_result(data: dict):
+        # The SDK still validates structuredContent against the declared
+        # output model. Skip its pretty-print/parse/compact round trip.
+        return CallToolResult(
+            content=[TextContent(type="text", text=to_json(data).decode())],
+            structured_content=data,
+        )
 
     class ViajanteServer(MCPServer):
         async def list_tools(self):
@@ -544,15 +557,8 @@ def build_server():
             # The SDK rejects missing or mistyped arguments before any handler runs, with
             # pydantic text. Give those the same JSON body as a handler's ValueError.
             # An argument the tool does not declare is a misspelled filter, never ignored.
-            declared = next(
-                (
-                    t.input_schema.get("properties", {})
-                    for t in await self.list_tools()
-                    if t.name == name
-                ),
-                None,
-            )
-            unknown = sorted(set(arguments or {}) - set(declared)) if declared is not None else []
+            declared = declared_fields.get(name)
+            unknown = sorted(set(arguments or {}) - declared) if declared is not None else []
             if unknown:
                 raise ValueError(
                     _TOOL_ERROR_PREFIX.format(name=name) + unknown_arguments_body(unknown, declared)
@@ -641,7 +647,9 @@ def build_server():
                         result = await run_mcp_tool(handler, **kwargs)
                     else:
                         result = await run_lookup_tool(handler, **kwargs)
-                    return dict(result) if envelope else result
+                    if not envelope:
+                        return result
+                    return _compact_result(dict(result))
 
                 fn.__name__ = stub.__name__
                 fn.__doc__ = stub.__doc__
@@ -652,6 +660,8 @@ def build_server():
                 # `from __future__ import annotations` makes the return a string that cannot
                 # see the class above; FastMCP only builds an outputSchema from a real annotation.
                 fn.__annotations__["return"] = returns
+            # Share the signature used by the SDK. No catalogue rebuild per tool call.
+            declared_fields[fn.__name__] = frozenset(inspect.signature(fn).parameters)
             return register(fn)
 
         return decorate
@@ -686,7 +696,7 @@ def build_server():
         Check before searches; an npm MCP does not upgrade a separate uv tool
         installation. May run during a search. No network or personal paths.
         """
-        return stamp_local(dict(runtime_info()))
+        return _compact_result(stamp_local(dict(runtime_info())))
 
     @tool("Search flights", search_flights_tool, network=True, ui_resource=APP_URI)
     def search_flights():
@@ -947,7 +957,7 @@ def build_server():
         For clients that do not read MCP resources. Returns {"guide": markdown}. Local;
         may run during a search.
         """
-        return stamp_local({"guide": GUIDE})
+        return _compact_result(stamp_local({"guide": GUIDE}))
 
     return server
 

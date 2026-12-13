@@ -1067,7 +1067,16 @@ class McpServerImportTests(unittest.TestCase):
         fake_fastmcp = types.ModuleType("mcp.server.mcpserver")
         fake_fastmcp.MCPServer = _FakeFastMCP
         fake_types = types.ModuleType("mcp.types")
+
+        def tool_result(*, content, structured_content):
+            self.assertEqual(len(content), 1)
+            self.assertEqual(content[0].type, "text")
+            self.assertEqual(json.loads(content[0].text), structured_content)
+            return structured_content
+
         fake_types.ToolAnnotations = lambda **kw: kw
+        fake_types.TextContent = types.SimpleNamespace
+        fake_types.CallToolResult = tool_result
         fake_caching = types.ModuleType("mcp.server.caching")
         fake_caching.CacheHint = lambda **kw: kw
         fake_mcp.server = fake_server

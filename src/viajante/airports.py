@@ -6,6 +6,7 @@ import csv
 import marshal
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Mapping, Optional, Sequence, Tuple
 
 # Passenger airports that should outrank general-aviation / municipal fields
@@ -446,6 +447,8 @@ def same_city_iata(code: str) -> Tuple[str, ...]:
 
 
 def _fold(text: str) -> str:
+    if text.isascii():
+        return " ".join(text.split()).casefold()
     stripped = "".join(
         char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char)
     )
@@ -454,7 +457,8 @@ def _fold(text: str) -> str:
 
 def canonical_city_name(query: str) -> str:
     """Normalize only the city aliases owned by this catalogue."""
-    return _QUERY_REWRITE.get(_fold(query), _fold(query))
+    folded = _fold(query)
+    return _QUERY_REWRITE.get(folded, folded)
 
 
 def city_name_forms(name: str) -> tuple[str, ...]:
@@ -472,15 +476,22 @@ def lookup_airports(query: str, *, limit: int = 20) -> Tuple[Airport, ...]:
     if not raw:
         raise ValueError("airport query must not be blank")
     needle = canonical_city_name(raw)
-    extra_codes = _QUERY_EXTRA_IATA.get(needle, ())
-    rows, by_code, by_city = _lookup_indexes()
     if len(needle) == 3 and needle.isalpha():
+        by_code = _by_code()
         exact = by_code.get(needle.upper())
         if exact is not None:
             return (exact,)
         members = metro_members(needle)
         if members:
             return tuple(by_code[code] for code in members)[:limit]
+    if len(needle) <= 80 and type(limit) is int and 0 < limit <= 50:
+        return _recent_lookup(needle, limit)
+    return _lookup_name(needle, limit)
+
+
+def _lookup_name(needle: str, limit: int) -> Tuple[Airport, ...]:
+    extra_codes = _QUERY_EXTRA_IATA.get(needle, ())
+    rows, by_code, by_city = _lookup_indexes()
     taken: set[str] = set()
     city_hits = []
     for form in city_name_forms(needle):
@@ -502,6 +513,10 @@ def lookup_airports(query: str, *, limit: int = 20) -> Tuple[Airport, ...]:
     ]
     other_hits.sort(key=_lookup_rank)
     return tuple((extra_hits + city_hits + other_hits)[:limit])
+
+
+# The catalogue is static. Retain only short queries and bounded immutable results.
+_recent_lookup = lru_cache(maxsize=128)(_lookup_name)
 
 
 def _lookup_rank(airport: Airport) -> tuple[int, int, str, str]:

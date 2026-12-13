@@ -158,6 +158,22 @@ class ToolMetadataTests(_StateDir):
     def test_tool_set_is_the_documented_one(self) -> None:
         self.assertEqual(set(self.tools), NETWORK_TOOLS | LOCAL_TOOLS)
 
+    def test_dispatch_does_not_rebuild_the_catalogue_or_skip_validation(self) -> None:
+        async def calls():
+            with patch.object(self.server, "list_tools", side_effect=AssertionError("relisted")):
+                ok = await self.server.call_tool("get_runtime_info", {})
+                bad = await self.server.call_tool("search_flights", {"routs": []})
+                with patch.object(mcp_server, "run_lookup_tool", AsyncMock(return_value={})):
+                    broken = await self.server.call_tool("verify_answer", {"answer": "test"})
+            self.assertFalse(ok.is_error)
+            self.assertEqual(ok.structured_content, json.loads(_text(ok)))
+            self.assertTrue(bad.is_error)
+            self.assertEqual(_error_body(bad)["field"], "routs")
+            self.assertIn("routs -> routes", _text(bad))
+            self.assertTrue(broken.is_error, "a missing output envelope must fail validation")
+
+        asyncio.run(calls())
+
     def test_server_info_carries_the_package_version(self) -> None:
         self.assertEqual(self.server.version, package_version())
 

@@ -29,6 +29,15 @@ from viajante.models import FlightQuery
 
 
 class AirportLookupTests(unittest.TestCase):
+    def test_exact_codes_skip_name_index_and_city_cache_respects_limit(self) -> None:
+        with patch("viajante.airports._lookup_indexes", side_effect=AssertionError("built")):
+            self.assertEqual(lookup_airports("JFK")[0].iata, "JFK")
+            self.assertEqual(tuple(a.iata for a in lookup_airports("NYC")), METRO_GROUPS["NYC"])
+        london = lookup_airports("London", limit=3)
+        self.assertEqual(lookup_airports(" LONDON ", limit=1), london[:1])
+        with patch("viajante.airports._lookup_indexes", side_effect=AssertionError("rescanned")):
+            self.assertEqual(lookup_airports(" london ", limit=3), london)
+
     def test_mad_resolves(self) -> None:
         airport = get_airport("mad")
         assert airport is not None
