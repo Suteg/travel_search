@@ -122,7 +122,7 @@ LOCAL_TOOLS = {
 
 class _StateDir(unittest.TestCase):
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(prefix="viajante-tests-")
         self.addCleanup(tmp.cleanup)
         env = patch.dict(os.environ, {"VIAJANTE_STATE_DIR": tmp.name})
         env.start()
@@ -1143,7 +1143,14 @@ class SplitTicketStdioTests(_StateDir):
         until = time.time() + 300
         note_rate_limited(300.0, until - 300, file=GOOGLE_RATE_LIMIT_FILE)
         params = StdioServerParameters(
-            command=sys.executable, args=["-m", "viajante.mcp_server"], env={**os.environ}
+            command=sys.executable,
+            # Share the parent's frozen date and the temporary state holding the cooldown.
+            args=[
+                "-c",
+                f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); "
+                "import _isolate; from viajante.mcp_server import main; main([])",
+            ],
+            env={**os.environ},
         )
 
         async def calls():
