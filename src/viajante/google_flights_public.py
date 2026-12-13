@@ -118,7 +118,7 @@ def _response_halts(response: SweepHttpResponse) -> bool:
         return True
     if raw_rpc_error_status(response.text) == RPC_THROTTLE_STATUS:
         return True
-    return looks_blocked(response.text, response.url)
+    return response.blocked
 
 
 def _sent_batch_block(responses: Sequence[SweepHttpResponse]) -> SweepHttpResponse | None:
@@ -510,11 +510,14 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         trip: Trip | None = None,
         *,
         capture_insight: bool = False,
+        selected: RawJourneyLeg | None = None,
     ) -> tuple[RawFlightCard, ...]:
         """Read one page. A failure that names no cause of its own says which query and
         which request it was: the route and dates asked for and the response's diagnostics."""
         try:
-            return self._parse_page(response, url, trip, capture_insight=capture_insight)
+            return self._parse_page(
+                response, url, trip, capture_insight=capture_insight, selected=selected
+            )
         except (GoogleFlightsMarkupError, GoogleFlightsRejected, NoFlightsFound) as exc:
             if getattr(exc, "diagnostics", None) is None:
                 exc.diagnostics = response_diagnostics(response, url)
@@ -529,6 +532,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         trip: Trip | None = None,
         *,
         capture_insight: bool = False,
+        selected: RawJourneyLeg | None = None,
     ) -> tuple[RawFlightCard, ...]:
         try:
             raise_for_sweep_response(response, url)
@@ -608,6 +612,10 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             if trip is not None:
                 self._verify_carrier_filters(html, cards, trip)
                 self._note_parsed_cards(trip, url, cards)
+            if selected is not None and not self._selected_echo(html, selected):
+                raise GoogleFlightsMarkupError(
+                    "Selected outbound echo was not proven on the return page."
+                )
             return cards
 
     def _verify_context(self, html: str, trip: Trip) -> None:
@@ -689,7 +697,9 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                     "Public page did not echo the requested alliance filter."
                 )
 
-    def _read_page(self, trip: Trip, outbound: RawJourneyLeg | None = None):
+    def _read_page(
+        self, trip: Trip, outbound: RawJourneyLeg | None = None
+    ) -> tuple[RawFlightCard, ...]:
         checkpoint()
         url = self._url(trip, outbound)
         try:
@@ -701,8 +711,9 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 f"{type(exc).__name__}: public-page transport failed before a response",
                 timeout=isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.casefold(),
             ) from exc
-        cards = self._parse_response(response, url, trip, capture_insight=outbound is None)
-        return cards, response.text
+        return self._parse_response(
+            response, url, trip, capture_insight=outbound is None, selected=outbound
+        )
 
     @staticmethod
     def _selected_echo(html: str, outbound: RawJourneyLeg) -> bool:
@@ -735,7 +746,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         self.partial_error = None
         self.scope_bound = False
         self._reset_parsed_cards(trip)
-        cards, _html = self._read_page_retry(trip)
+        cards = self._read_page_retry(trip)
         matched = tuple(card for card in cards if matches_leg(card, trip.legs[0]))
         if not matched:
             raise GoogleFlightsMarkupError(
@@ -751,7 +762,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
 
     def _read_selected_return(
         self, trip: RoundTrip, outbound: RawFlightCard
-    ) -> tuple[tuple[RawFlightCard, ...], str]:
+    ) -> tuple[RawFlightCard, ...]:
         checkpoint()
         return self._read_page_retry(trip, outbound.legs[0])
 
@@ -767,12 +778,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         complete: list[RawFlightCard] = []
         for outbound in _ranked_outbounds(outbound_cards):
             try:
-                parsed = read_return(trip, outbound)
-                returns, html = parsed
-                if not self._selected_echo(html, outbound.legs[0]):
-                    raise GoogleFlightsMarkupError(
-                        "Selected outbound echo was not proven on the return page."
-                    )
+                returns = read_return(trip, outbound)
                 for returned in returns:
                     if matches_leg(returned, trip.legs[1]):
                         complete.append(_package_card(outbound, returned))
@@ -839,7 +845,9 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             return None, None
         return price_insight_from_page(html, data, currency=self._currency)
 
-    def _read_page_retry(self, trip: Trip, outbound: RawJourneyLeg | None = None):
+    def _read_page_retry(
+        self, trip: Trip, outbound: RawJourneyLeg | None = None
+    ) -> tuple[RawFlightCard, ...]:
         try:
             return self._read_page(trip, outbound)
         except SweepTransportError:
@@ -1095,7 +1103,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
 
     def _return_slots(self, client, trip: RoundTrip, matched: Sequence[RawFlightCard]):
         slots: list = []
-        jobs: list[tuple[int, str]] = []
+        jobs: list[tuple[int, str, RawJourneyLeg]] = []
         for slot_index, card in enumerate(_ranked_outbounds(matched)):
             try:
                 url = self._url(trip, card.legs[0])
@@ -1103,14 +1111,16 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 slots.append(exc)
             else:
                 slots.append(None)
-                jobs.append((slot_index, url))
+                jobs.append((slot_index, url, card.legs[0]))
         halt: GoogleFlightsBlocked | None = None
         if not jobs:
             return slots, halt, client
-        returned, client = self._get_pages(client, [url for _slot, url in jobs])
-        for (slot_index, url), response in zip(jobs, returned, strict=True):
+        returned, client = self._get_pages(client, [url for _slot, url, _leg in jobs])
+        for (slot_index, url, leg), response in zip(jobs, returned, strict=True):
             try:
-                cards = self._parse_response(response, url, trip)
+                # Check the outbound echo while the return page's DOM is still open.
+                # Keep only verified cards in the slots, never the full HTML.
+                slots[slot_index] = self._parse_response(response, url, trip, selected=leg)
             except Exception as exc:
                 slots[slot_index] = exc
                 if (
@@ -1119,8 +1129,6 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                     and (halt is None or (halt.status != 429 and exc.status == 429))
                 ):
                     halt = exc
-            else:
-                slots[slot_index] = (cards, response.text)
         return slots, halt, client
 
     def fetch_many(self, trips: Sequence[Trip]):
@@ -1261,7 +1269,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 or response.stopped
                 or response.rate_limited
                 or raw_rpc_error_status(response.text) == 13
-                or looks_blocked(response.text, response.url)
+                or response.blocked
             )
         return responses
 

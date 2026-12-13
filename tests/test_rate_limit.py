@@ -415,14 +415,17 @@ class StatusThirteenTests(_StateDir):
     def test_flights_treat_a_recorded_status_13_as_a_rate_limit(self) -> None:
         advice = _exchange(STATUS_13_BODY, proxied=False).rate_limit
         with self.assertRaises(GoogleFlightsBlocked) as ctx:
-            _raise_if_blocked(200, STATUS_13_BODY, CALENDAR_URL, CALENDAR_URL, advice)
+            _raise_if_blocked(
+                SweepHttpResponse(200, STATUS_13_BODY, CALENDAR_URL, rate_limit=advice),
+                CALENDAR_URL,
+            )
         self.assertEqual(ctx.exception.status, 429)
         self.assertEqual(str(ctx.exception), advice)
         self.assertTrue(classify_failure(ctx.exception).rate_limited)
 
     def test_status_13_without_advice_keeps_the_plain_blocked_message(self) -> None:
         with self.assertRaises(GoogleFlightsBlocked) as ctx:
-            _raise_if_blocked(200, STATUS_13_BODY, CALENDAR_URL, CALENDAR_URL)
+            _raise_if_blocked(SweepHttpResponse(200, STATUS_13_BODY, CALENDAR_URL), CALENDAR_URL)
         self.assertIsNone(ctx.exception.status)
         self.assertIn("paused this request", str(ctx.exception))
         self.assertIn("15-30", str(ctx.exception))

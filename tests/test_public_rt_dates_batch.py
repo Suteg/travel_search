@@ -10,6 +10,8 @@ import unittest
 from datetime import date, timedelta
 from unittest.mock import patch
 
+from selectolax.lexbor import LexborHTMLParser
+
 from test_google_flights_public import _card, _context
 from viajante.control import SearchCancelled, SearchControl, SearchDeadline, active, current_control
 from viajante.dates import calendar_trip, search_dates
@@ -385,6 +387,18 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
         self.assertEqual(sorted(serial.urls), sorted(batch.urls))
         self.assertEqual(batch_report.days[0].price, 500)
         self.assertEqual(batch_report.coverage.scope["public_page_outbound_limit"], 8)
+
+    def test_selected_echo_uses_the_same_dom_as_the_card_parser(self) -> None:
+        for client in (_SerialClient, _BatchClient):
+            with self.subTest(client=client.__name__):
+                pages = _Pages(1, 8, bad_echo={(0, 2)})
+                with patch(
+                    "viajante.google_flights_page.LexborHTMLParser", wraps=LexborHTMLParser
+                ) as dom:
+                    report, _ = _search(client(pages), pages)
+                self.assertEqual(dom.call_count, 9)
+                self.assertEqual(report.days[0].price, 500)
+                self.assertEqual(report.days[0].page_errors[0].code.value, "markup_drift")
 
     def test_failed_return_page_matches_the_serial_partial(self) -> None:
         pages = _Pages(1, 2, bad_echo={(0, 1)})
