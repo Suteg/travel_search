@@ -17,7 +17,12 @@ const child = spawn("uvx", ["--from", spec, bin, ...process.argv.slice(2)], {
 child.on("error", (err) => {
   if (err && err.code === "ENOENT") {
     console.error(
-      "viajante needs uv on PATH (and Python 3.10+). Install: https://docs.astral.sh/uv/",
+      [
+        "viajante needs uv on PATH (and Python 3.10+; uv installs Python for you if it is missing).",
+        "Install uv on macOS or Linux: curl -LsSf https://astral.sh/uv/install.sh | sh",
+        'Install uv on Windows, in PowerShell: powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"',
+        "Then open a new terminal and run this command again. Details: https://docs.astral.sh/uv/",
+      ].join("\n"),
     );
     process.exit(1);
   }

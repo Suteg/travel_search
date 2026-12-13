@@ -1,0 +1,85 @@
+viajante troubleshooting
+
+Find the message you see, then do the step under it. If none matches, say what you see and
+stop. Do not write Python, run pip, or edit config files by guessing.
+
+"viajante needs uv on PATH"
+uv is not installed, or the terminal you started the client from cannot see it.
+- macOS or Linux: curl -LsSf https://astral.sh/uv/install.sh | sh
+- Windows, in PowerShell: powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+Open a new terminal, run uv --version, then restart the client.
+uv installs Python for itself. You do not need to install Python first.
+
+"npx is not recognized" or "command not found: npx"
+Node.js is not installed. Install the LTS version from https://nodejs.org, open a new
+terminal, and run node --version. Or use the uvx setup in your page, which needs no Node.
+
+Windows: "Python was not found" or the Microsoft Store opens
+This is the Windows Python alias, not a broken install. viajante's npx and uvx setups should not
+need a separate Python install when uv is present. Do not install Python just for viajante,
+and do not use pip for the MCP setup.
+
+The viajante tools do not show up in the client
+- Restart the client completely (quit it, then open it again). A window reload is not enough.
+- Check that the config is valid JSON or TOML, and that existing servers were kept.
+- Check the start timeout. The first start downloads viajante. Run
+  npx -y -p @viajante/mcp viajante --version once in a terminal, then start the client.
+- Check the command is exactly npx with arguments -y and @viajante/mcp, or uvx with
+  --from viajante[mcp] viajante-mcp.
+
+The client says the server failed to start
+Run the same command in a terminal. Read the first error line. The usual causes are the
+missing uv or Node above, or no network for the first download.
+
+Search returns status partial, or some cards are missing
+viajante parsed some results and skipped others (error code cards_unparsed). Show the rows
+it parsed and say that more results may exist. Do not say the route has no flights.
+
+empty_reason: provider_empty
+Google returned no flights or hotels for the query as sent. This is the only empty result
+you may call "none found". Say what was searched (route, date, currency, filters).
+
+empty_reason: filtered_out
+viajante's own filters removed rows Google returned. Tell the user which filter did it
+(stops, times, airlines, bags). Offer to relax one filter. Do not relaunch with new filters
+without asking.
+
+empty_reason: not_loaded
+The search did not finish. This is not "no flights". Read completeness_note and
+error_code. Retry once if the code allows it.
+
+error_code: rate_limited, status blocked, retry_after
+Google has paused requests from this computer. Tell the user to wait until retry_after
+(UTC). Do not retry, do not switch fetch mode, and do not run other searches meanwhile.
+
+error_code: search_in_progress or a busy message
+Another search is running in this viajante process. Wait for it, then try once.
+
+error_code: deadline
+A deadline_seconds limit stopped the search early. Rows marked deadline were not loaded.
+Ask whether to run again with a longer limit.
+
+error_code: markup_drift
+Google's page did not match what viajante expects. This is not proof of no availability.
+Say so. Try again later. The fetch "detail" mode needs an extra install (browser), so do
+not switch to it without telling the user.
+
+error_code: invalid_parameter
+An argument was wrong. Read the error body, fix the argument (see the message for the
+argument it names; hotels need a currency), and try once.
+
+Hotels say "currency is required"
+Pass a currency code the user named or that an origin airport proves. Do not guess.
+
+Prices do not match the provider page
+viajante does not convert money, and the page may show a newer price. Check the final total
+and the cancellation terms on the provider before booking.
+
+Searching from a cloud agent or sandbox keeps failing
+Google often blocks shared cloud IPs. The fix is to run viajante on the user's own computer:
+the ChatGPT or Claude desktop app with the viajante server, or pip install viajante.
+
+Still stuck
+Give the user the exact message you saw and the command you ran. Do not invent a result.
+Feedback goes to https://github.com/felipebasurto/viajante/issues. viajante feedback
+prepares a prefilled issue without any network call.

@@ -1,0 +1,7 @@
+viajante setup for VS Code with Copilot
+
+You are VS Code with Copilot. Add viajante as a local STDIO MCP server on this computer. It needs uv (it installs Python if you do not have it) and Node.js for the npx line. Merge this into .mcp.json at the workspace root, or into ~/.copilot/mcp-config.json to use it in every workspace, and keep every existing server: {"mcpServers":{"viajante":{"type":"stdio","command":"npx","args":["-y","@viajante/mcp"],"tools":["*"]}}}. Use the key mcpServers here. The editor-managed .vscode/mcp.json uses servers instead. Without Node, use command "uvx" and args ["--from", "viajante[mcp]", "viajante-mcp"]. Confirm the viajante tools are listed.
+
+If the viajante tools are not connected, do not write Python and do not run pip. Check that Node.js (node --version) and uv (uv --version) are installed; if you cannot run commands, ask the user to check. To install uv on macOS or Linux, run curl -LsSf https://astral.sh/uv/install.sh | sh. On Windows, run powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" in PowerShell. Node.js is at https://nodejs.org. Then restart the client, confirm the viajante tools are listed, and stop until the user confirms.
+
+When viajante tools are connected, use them and read get_guide. Read status and empty_reason before the rows. Only provider_empty means none found. Do not invent a fare, a currency, or a home airport. Viajante does not convert.

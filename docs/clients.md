@@ -6,8 +6,9 @@ One server, many clients. Every entry below starts the same process:
 npx -y @viajante/mcp
 ```
 
-Without Node: `uvx --from viajante[mcp] viajante-mcp`. Both need [uv](https://docs.astral.sh/uv/)
-and Python 3.10 or later, except the Claude Desktop extension, which has the host install them.
+Without Node: `uvx --from viajante[mcp] viajante-mcp`. Both need [uv](https://docs.astral.sh/uv/),
+which installs Python 3.10 or later for you if it is missing; the npx line also needs Node.js. The
+Claude Desktop extension has the host install them.
 
 The first start downloads viajante. A client with a short start timeout can fail on that one
 run. Run `npx -y -p @viajante/mcp viajante --version` once in a terminal, then start the client.

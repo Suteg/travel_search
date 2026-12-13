@@ -1,0 +1,3 @@
+viajante setup for Claude on the web
+
+You are Claude on claude.ai in the browser. You cannot start a program on this computer. A custom connector needs a public HTTPS URL, and viajante is not hosted. Do not ask which client I use. To use viajante, the user needs Claude Desktop or Claude Code on a computer they control. Point them to https://viajante.felipebasurto.com to choose their app.

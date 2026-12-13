@@ -1,0 +1,69 @@
+viajante guide for agents
+
+What it is
+viajante is a local tool that fetches flight and hotel search results from the public
+Google Flights, Google Hotels and Booking.com pages, and returns them as evidence.
+It runs on the user's computer as an MCP server (npx -y @viajante/mcp, or uvx). It is not
+hosted. Nothing is cached on a server you can reach, and it has no API keys.
+
+Setup (once per computer)
+- Node.js (for npx) and uv (for uvx). uv installs Python for itself if none is found.
+- Add the server with the command: npx -y @viajante/mcp. Without Node: uvx --from viajante[mcp] viajante-mcp.
+  Your setup page shows exactly where that goes in your client.
+- Restart the client and confirm the viajante tools are listed.
+- The first start downloads viajante and can take a minute. Some clients need a longer
+  start timeout; the setup page for that client says so.
+
+Tools (MCP names)
+- search_flights: routes such as JFK-LHR:2027-06-15 (one-way), or a round trip with
+  trip "rt" and ORIGIN-DEST:OUT:BACK.
+- search_hotels: location, check_in, check_out, currency. Hotels always need a currency.
+- search_dates (cheapest week), search_flex (plus or minus N days around a date),
+  search_explore (destination ideas from one origin), search_trip (flight plus hotel).
+- search_split_tickets, search_hidden_city (Skiplagged, USD, run at most once).
+- get_hotel_details, search_hotel_rooms, recheck_offer, validate_itinerary,
+  compare_awards, lookup_transfers, plan_stay_blocks, split_stay_costs, lookup_airports,
+  price_history, watch_price, verify_answer, get_runtime_info, get_guide.
+Read the installed tool list; a client may show only some of these.
+
+Reading a result
+Every search tool except lookup_airports returns an envelope. Read these before any row:
+- status: ok, partial, blocked, failed or similar.
+- completeness: whether every query finished.
+- empty_reason: the only value that means "none found" is provider_empty.
+  - filtered_out: viajante's own filters removed rows the provider returned.
+  - not_loaded: the search did not finish. It says nothing about availability.
+  - no_results, blocked, markup_drift: not proof that nothing exists.
+- error_code and completeness_note: say what was searched and what did not load.
+- A deadline error means the row was not loaded, not that it is empty.
+
+Rules that protect the user
+- Do not invent a fare, a currency, a bag fee, an IATA code, or a home airport.
+- Currency comes from the currency argument, or from an origin airport whose country is
+  known (JFK is USD, LHR is GBP). If it is not proven, ask the user.
+- viajante never converts money. If you show a total in another currency, say you converted
+  it and at what rate.
+- Route specs are not sentences. "JFK to London on the 15th" must become
+  JFK-LHR:2027-06-15 (or the airport the user means). A city with several airports needs the user to choose.
+- Max stops is 0, 1 or 2.
+- Results are evidence, not advice. Do not add a recommendation the data does not show.
+- Before you state a final answer, pass the draft to verify_answer. It flags amounts,
+  codes, dates and links that no search in this session returned.
+- "Cheapest" and "best" are labels viajante gives a row. Repeat the fields behind them.
+- Check the final total and the cancellation terms on the provider's page before booking.
+
+Examples (MCP arguments, not Python)
+- search_flights: routes ["JFK-LHR:2027-06-15"], fetch "sweep"
+- search_hotels: location "London", check_in "2027-06-15", check_out "2027-06-20", currency "GBP"
+
+For the Python library, the function names are get_flights, search_hotels, HotelQuery and
+to_dict(). Install with pip install viajante. Only use this if the user asked for code.
+
+Limits to tell the user about
+- One search runs at a time per computer. A busy error is not a timeout; wait and try once.
+- Google may pause requests after too many searches. The result then says blocked with
+  rate_limited true and retry_after. Wait until retry_after. Do not retry in a loop, and do
+  not switch fetch modes to get around it.
+- Searches from a cloud-hosted agent or sandbox often get blocked, because the IP is shared.
+  viajante works much better on the user's own computer.
+- Hidden-city results come from Skiplagged in USD. Never mix them with Google rows.
