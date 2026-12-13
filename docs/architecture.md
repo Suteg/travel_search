@@ -82,6 +82,10 @@ The MCP process holds one search lock: a second concurrent search fails
 immediately instead of queueing. Lookups, local stay arithmetic, `price_history`, and the two
 verifiers may run during a search. Identical successful searches within 5 minutes are replayed from an
 in-process cache (`cached: true`) instead of asking Google again.
+Each successful search stores a detached snapshot. Replays take a new ledger slot
+and share the original snapshot, but callers receive independent copies. The first
+claim check or offer lookup builds its index on the snapshot. Only the last 20
+ledger slots count as evidence, even when a replay entry outlives its slot.
 `watch_price` and `recheck_offer` bypass this replay cache for fresh searches.
 
 Loopback HTTP passes `transport_security` to `run()` explicitly, so the allowed Host and Origin
@@ -423,6 +427,10 @@ They pin owned seams: request bytes, parse of recorded provider bodies,
 filters, ranking, JSON shape. `viajante bench` wraps the suite, ruff, and an
 owned parse corpus (`tests/bench/`) as a keep-or-revert gate for automated
 improvement loops.
+
+[Workload measurements](performance.md) cover overlapping date grids, evidence
+verification, replay, history and the full stdio path. The offline workload
+script runs independently of the gate.
 
 ## Known limits and debt
 
