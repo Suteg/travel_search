@@ -564,7 +564,7 @@ h1 {
     <p class="lede">Pick your assistant.</p>
 
     <div data-picker>
-      <noscript><p class="manual">Run <code>npx -y @viajante/mcp</code> as an MCP server, or without Node <code>uvx --from viajante[mcp] viajante-mcp</code>. Needs uv and Python 3.10 or later. <a href="https://github.com/felipebasurto/viajante/blob/main/docs/clients.md">Setup for each client</a></p></noscript>
+      <noscript><p class="manual">Run <code>npx -y @viajante/mcp</code> as an MCP server, or without Node <code>uvx --from viajante[mcp] viajante-mcp</code>. Needs uv (it installs Python if needed) and Node.js for npx. <a href="https://github.com/felipebasurto/viajante/blob/main/docs/clients.md">Setup for each client</a></p></noscript>
     </div>
 
     <a class="cue" href="#how">How it works
@@ -746,37 +746,33 @@ h1 {
   for (var j = 0; j < items.length; j++) io.observe(items[j]);
 })();
 (function () {
-  var SURFACES = {
-    Claude: {
-      web: 'You are Claude on claude.ai in the browser. You cannot start a program on this computer. A custom connector needs a public HTTPS URL, and viajante is not hosted. Do not ask which client I use.',
-      desktop: 'You are Claude Desktop. Add viajante as a local MCP server on this computer. The simplest route is the desktop extension: download https://github.com/felipebasurto/viajante/releases/latest/download/viajante.mcpb and open it with Claude Desktop. It declares a uv runtime, so Claude Desktop manages Python and the dependencies. If you cannot open it, use the config instead. It needs uv and Python 3.10 or later. Merge this into claude_desktop_config.json and keep every existing server. Open the file from Settings, Developer, Edit Config. macOS: ~/Library/Application Support/Claude/claude_desktop_config.json. Windows: %APPDATA%\\Claude\\claude_desktop_config.json. Linux: ~/.config/Claude/claude_desktop_config.json. {"mcpServers":{"viajante":{"command":"npx","args":["-y","@viajante/mcp"]}}}. Without Node, use "command":"uvx" with "args":["--from","viajante[mcp]","viajante-mcp"] instead. Quit Claude Desktop completely and reopen it. If you are Claude Code, install the plugin: /plugin marketplace add felipebasurto/viajante, then /plugin install viajante@viajante. Or run: claude mcp add --scope user viajante -- npx -y @viajante/mcp. Then reload MCP and confirm the viajante tools are listed.'
-    },
-    ChatGPT: {
-      web: 'You are ChatGPT on the web. You cannot start a program on this computer. You cannot edit a local MCP config. viajante is not hosted: its HTTP server is loopback only, has no authentication, and server.json has no remotes. Do not invent a URL or a fare. A search needs a viajante process on a computer the user controls. Install there with npx -y @viajante/mcp (needs uv and Python 3.10 or later). Without Node: uvx --from viajante[mcp] viajante-mcp. ChatGPT on the web reaches a local server only through OpenAI Secure MCP Tunnel: the user creates a tunnel in OpenAI Platform tunnel settings, then on their computer runs tunnel-client init --sample sample_mcp_stdio_local --profile viajante --tunnel-id THEIR_TUNNEL_ID --mcp-command "npx -y @viajante/mcp" and keeps tunnel-client run --profile viajante running. In ChatGPT Plugins they add a custom MCP server and set Connection to Tunnel. Do not invent a tunnel id, an API key, or an endpoint.',
-      desktop: 'You are the ChatGPT desktop app. Add viajante as a local STDIO MCP server on this computer. It needs uv and Python 3.10 or later. Open Settings, select MCP servers, then Add server. Name it viajante, choose STDIO, and provide the server command npx -y @viajante/mcp. Save, then select Restart. The same server in ~/.codex/config.toml is [mcp_servers.viajante] with command "npx" and args ["-y", "@viajante/mcp"]. The desktop app shares that file with Codex CLI and the IDE extension. Without Node, use command "uvx" and args ["--from", "viajante[mcp]", "viajante-mcp"]. ChatGPT on the web does not read that file.'
-    }
-  };
+  // Names that open a Web / Desktop app or terminal picker instead of copying at once.
+  var SURFACES = { 'Claude': true, 'ChatGPT': true, 'Terminal or editor': true };
   var TOOLS = 'Terminal or editor';
-  SURFACES[TOOLS] = {
-      claudecode: 'You are Claude Code. Add viajante on this computer. It needs uv and Python 3.10 or later. Install the plugin, which adds the MCP server and the skill: /plugin marketplace add felipebasurto/viajante, then /plugin install viajante@viajante. To add only the server, run: claude mcp add --scope user viajante -- npx -y @viajante/mcp. Without Node, run: claude mcp add --scope user viajante -- uvx --from viajante[mcp] viajante-mcp. Reload plugins or restart Claude Code and confirm the viajante tools are listed.',
-      codex: 'You are Codex. Add viajante as a local STDIO MCP server on this computer. It needs uv and Python 3.10 or later. Run: codex mcp add viajante -- npx -y @viajante/mcp. The same entry in ~/.codex/config.toml is [mcp_servers.viajante] with command "npx" and args ["-y", "@viajante/mcp"]. Add startup_timeout_sec = 120 so the first start can download viajante. Without Node, use command "uvx" and args ["--from", "viajante[mcp]", "viajante-mcp"]. Restart Codex and confirm the viajante tools are listed.',
-      gemini: 'You are Gemini CLI. Add viajante as a local STDIO MCP server on this computer. It needs uv and Python 3.10 or later. Run: gemini mcp add -s user viajante npx -y @viajante/mcp. The same entry in ~/.gemini/settings.json is {"mcpServers":{"viajante":{"command":"npx","args":["-y","@viajante/mcp"],"timeout":120000}}}. Merge it and keep every existing server. Without Node, use command "uvx" and args ["--from", "viajante[mcp]", "viajante-mcp"]. Restart Gemini CLI and confirm the viajante tools are listed.',
-      cursor: 'You are Cursor. Add viajante as a local MCP server on this computer. It needs uv and Python 3.10 or later. Merge this into .cursor/mcp.json in the project, or into ~/.cursor/mcp.json for every project, and keep every existing server: {"mcpServers":{"viajante":{"command":"npx","args":["-y","@viajante/mcp"]}}}. Without Node, use command "uvx" and args ["--from", "viajante[mcp]", "viajante-mcp"]. Confirm the viajante tools are listed.',
-      vscode: 'You are VS Code with Copilot. Add viajante as a local STDIO MCP server on this computer. It needs uv and Python 3.10 or later. Merge this into .mcp.json at the workspace root, or into ~/.copilot/mcp-config.json to use it in every workspace, and keep every existing server: {"mcpServers":{"viajante":{"type":"stdio","command":"npx","args":["-y","@viajante/mcp"],"tools":["*"]}}}. Use the key mcpServers here. The editor-managed .vscode/mcp.json uses servers instead. Without Node, use command "uvx" and args ["--from", "viajante[mcp]", "viajante-mcp"]. Confirm the viajante tools are listed.',
-      zed: 'You are Zed. Add viajante as a local MCP server on this computer. It needs uv and Python 3.10 or later. Open the settings file with zed: open settings file. Merge this in and keep every existing server: {"context_servers":{"viajante":{"command":"npx","args":["-y","@viajante/mcp"],"env":{}}}}. Without Node, use command "uvx" and args ["--from", "viajante[mcp]", "viajante-mcp"]. Confirm the viajante tools are listed in the agent panel.',
-      goose: 'You are goose. Add viajante as a local STDIO extension on this computer. It needs uv and Python 3.10 or later. To try it in one session, run: goose session --with-extension "npx -y @viajante/mcp". To keep it, add this under extensions in ~/.config/goose/config.yaml: viajante: {name: viajante, type: stdio, cmd: npx, args: [-y, "@viajante/mcp"], enabled: true, timeout: 300}. Without Node, use cmd uvx and args [--from, "viajante[mcp]", viajante-mcp]. Confirm the viajante tools are listed.',
-      opencode: 'You are OpenCode. Add viajante as a local MCP server on this computer. It needs uv and Python 3.10 or later. Merge this into opencode.json in the project, or ~/.config/opencode/opencode.json, and keep every existing server: {"$schema":"https://opencode.ai/config.json","mcp":{"servers":{"viajante":{"type":"local","command":["npx","-y","@viajante/mcp"]}}}}. Without Node, use the command ["uvx","--from","viajante[mcp]","viajante-mcp"]. Run opencode mcp list and confirm viajante is connected.'
+  // Each setup page is generated from landing/agents/prompts.json by scripts/build_agent_pages.py.
+  var PAGE_BASE = 'https://viajante.felipebasurto.com/agents/';
+  var PAGES = {
+    'Claude|web': 'claude-web',
+    'Claude|desktop': 'claude-desktop',
+    'ChatGPT|web': 'chatgpt-web',
+    'ChatGPT|desktop': 'chatgpt-desktop',
+    'Terminal or editor|claudecode': 'claude-code',
+    'Terminal or editor|codex': 'codex',
+    'Terminal or editor|gemini': 'gemini-cli',
+    'Terminal or editor|cursor': 'cursor',
+    'Terminal or editor|vscode': 'vscode-copilot',
+    'Terminal or editor|zed': 'zed',
+    'Terminal or editor|goose': 'goose',
+    'Terminal or editor|opencode': 'opencode',
+    'Grok Bot': 'grok-bot',
+    'Muse': 'muse',
+    'Hermes Agent': 'hermes-agent',
+    'Instinct': 'instinct'
   };
-  var MESSAGES = {
-    'Grok Bot': 'Add a custom MCP server named viajante only if you can start a process on a computer the user controls. Command: npx. Arguments: -y @viajante/mcp. That computer needs uv and Python 3.10 or later. Without Node, command uvx, arguments --from viajante[mcp] viajante-mcp. Do not use a localhost URL from a hosted chat: the HTTP server has no auth and is never hosted, and server.json has no remotes. Do not invent an endpoint. If you cannot start the process, say so and stop. When it is connected, list its tools.',
-    Muse: 'Add viajante to Muse Code user settings. The file is $XDG_CONFIG_HOME/muse/settings.json when that variable is set, otherwise ~/.config/muse/settings.json. Merge into the existing file and keep "schema_version": 1. Use the mcp_servers key, not mcpServers: {"schema_version":1,"mcp_servers":{"viajante":{"transport":"stdio","command":"npx","args":["-y","@viajante/mcp"],"mode":"optional"}}}. It needs uv and Python 3.10 or later. Then run /mcp and confirm viajante is connected. If you cannot write that file, say so.',
-    'Hermes Agent': 'Add viajante as a local MCP server in Hermes Agent. It needs uv and Python 3.10 or later. Run: hermes mcp add viajante --connect-timeout 300 --command npx --args -y @viajante/mcp. Without Node, run: hermes mcp add viajante --connect-timeout 300 --command uvx --args --from \'viajante[mcp]\' viajante-mcp. Then run /reload-mcp and confirm the viajante tools are listed.',
-    Instinct: 'This assistant has a Python sandbox, not an MCP config. viajante is open source (https://github.com/felipebasurto/viajante, PyPI: viajante).'
-  };
-  var FALLBACK = ' When viajante tools are connected, use them and read get_guide. If they are not, and you can run Python, write a file and run it. If import viajante fails, run pip install viajante (Python 3.10 or later) and run the file again. If pip cannot reach PyPI, say so and stop. If a date below is not in the future, compute another. from datetime import date; from viajante import get_flights, HotelQuery, search_hotels. get_flights takes a route spec, not a sentence: get_flights("JFK-LHR:2027-06-15", fetch="sweep"). Hotels need a currency. The library default source is Booking and needs the browser extra, so pass source="google": search_hotels([HotelQuery(location="Tokyo", check_in=date(2027, 6, 15), check_out=date(2027, 6, 20))], currency="JPY", source="google"). Print each result with to_dict(). Read status and empty_reason before the rows. Only provider_empty means none found. Do not invent a fare, a currency, or a home airport. Other searches are search_dates, search_flex, search_explore, and search_trip; read the installed signature before calling one. Library get_hotel_details(report, query_index, offer_index) is not the MCP selection_id form.';
   function textFor(name, surface) {
-    var body = surface ? SURFACES[name][surface] : MESSAGES[name];
-    return body + FALLBACK;
+    var id = PAGES[surface ? name + '|' + surface : name];
+    if (surface === 'web') return 'Set up viajante for this chat. Read ' + PAGE_BASE + id + '.txt and follow it. If you can run Python here, use the library it describes.';
+    return 'Set up viajante for this app. Read ' + PAGE_BASE + id + '.txt and follow it. If the viajante tools are not connected after that, say what is missing and stop until the user confirms.';
   }
   var RESET_MS = 1600;
   var live = document.getElementById('live');

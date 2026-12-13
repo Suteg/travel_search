@@ -65,7 +65,8 @@ CLI output, and the landing page; if a screen needs them to make sense, fix the 
 - Claude Desktop extension (`.mcpb`, a uv bundle that installs the PyPI release): `mcpb/`; built after PyPI by the publish workflow
 - Claude Code plugin and marketplace: `.claude-plugin/marketplace.json`, `integrations/claude-code/` (its skill is a byte copy of the Hermes one)
 - Container image for stdio clients and the Docker MCP Catalog: `Dockerfile`
-- Per-client install snippets and landing picker messages: `docs/clients.md`, `landing/index.html`
+- Per-agent setup pages (served at viajante.felipebasurto.com/agents/): edit `landing/agents/prompts.json`, then run `python3 scripts/build_agent_pages.py`; `guide.txt` and `troubleshooting.txt` are hand-written. Per-client snippets in `docs/clients.md`; the landing picker only links to the pages
+  and copies a short pointer, so do not put install text back in `landing/index.html`.
 - Recipes for pairing with other MCP servers (documented, never built in): `docs/composition.md`
 - Airline aliases and alliance tfs carrier codes: `src/viajante/carriers.py`
 - Offline keep-or-revert bench: `src/viajante/bench.py`

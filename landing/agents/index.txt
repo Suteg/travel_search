@@ -1,0 +1,23 @@
+viajante setup pages
+
+Pick the line that matches where you are, open its page, and follow it.
+
+Claude on the web: https://viajante.felipebasurto.com/agents/claude-web.txt
+Claude Desktop: https://viajante.felipebasurto.com/agents/claude-desktop.txt
+ChatGPT on the web: https://viajante.felipebasurto.com/agents/chatgpt-web.txt
+ChatGPT desktop app: https://viajante.felipebasurto.com/agents/chatgpt-desktop.txt
+Claude Code: https://viajante.felipebasurto.com/agents/claude-code.txt
+Codex: https://viajante.felipebasurto.com/agents/codex.txt
+Gemini CLI: https://viajante.felipebasurto.com/agents/gemini-cli.txt
+Cursor: https://viajante.felipebasurto.com/agents/cursor.txt
+VS Code with Copilot: https://viajante.felipebasurto.com/agents/vscode-copilot.txt
+Zed: https://viajante.felipebasurto.com/agents/zed.txt
+goose: https://viajante.felipebasurto.com/agents/goose.txt
+OpenCode: https://viajante.felipebasurto.com/agents/opencode.txt
+Grok Bot: https://viajante.felipebasurto.com/agents/grok-bot.txt
+Muse Code: https://viajante.felipebasurto.com/agents/muse.txt
+Hermes Agent: https://viajante.felipebasurto.com/agents/hermes-agent.txt
+Instinct: https://viajante.felipebasurto.com/agents/instinct.txt
+
+Guide: https://viajante.felipebasurto.com/agents/guide.txt
+Troubleshooting: https://viajante.felipebasurto.com/agents/troubleshooting.txt
