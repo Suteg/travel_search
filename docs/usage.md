@@ -123,7 +123,9 @@ query: the cheapest owned fare for each day from N days before the requested dat
 through N days after, `delta` against the requested date's fare, and `cheapest: true`
 on the lowest priced day. A round trip moves the outbound and return dates by the
 same number of days, so the trip stays the same length. The prices come from the
-same public date calendar as `dates` and `flex`, fetched as one batch per query.
+same public date calendar as `dates` and `flex`. Within one public search, overlapping
+grids share fully parsed, priced days for identical queries. Each grid batches only
+the missing days. The requested day's price uses the eligible fares before `--top`.
 Multi-city queries omit the grid. A day with no price is not "no flights"; read
 `empty_reason` or `error`. The grid does not change `offers`. `0` turns it off.
 

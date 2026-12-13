@@ -30,6 +30,7 @@ from viajante.flight_offers import (
     _recommend,
     _shop_offers,
     compare_nonstop_vs_one_stop,
+    offers_from_cards,
     validate_sort,
 )
 from viajante.flight_packages import _packaged_eligible, package_shop_filters
@@ -57,6 +58,7 @@ from viajante.google_flights_public import PublicGoogleFlightsHttpSource as Goog
 from viajante.google_flights_public import classify_failure
 from viajante.history import recorded_flights
 from viajante.models import (
+    DatePriceRow,
     FetchBackend,
     FlightCabin,
     FlightQuery,
@@ -247,6 +249,9 @@ def _empty_excluded_flight_report(
     )
 
 
+_NearbyRows = dict[FlightQuery | RoundTrip, DatePriceRow]
+
+
 def _run_search(
     trips: Sequence[Trip],
     *,
@@ -265,6 +270,7 @@ def _run_search(
     filters: OfferFilters = NO_OFFER_FILTERS,
     retry_backoff: Callable[[int, random.Random], float] = retry_backoff_seconds,
     include_price_history: bool = False,
+    nearby_rows: Optional[_NearbyRows] = None,
 ) -> SearchReport:
     report_progress = progress or (lambda _: None)
     results: list[QueryResult] = []
@@ -287,6 +293,26 @@ def _run_search(
             extra = card_error(trip)
             if extra is not None:
                 page_errors = (*page_errors, extra)
+        if (
+            nearby_rows is not None
+            and not page_errors
+            and isinstance(trip, (FlightQuery, RoundTrip))
+        ):
+            # Use the calendar's fare pool. A display shortlist can hide the cheapest
+            # fare, and package ranking may stop after only the first passing chunk.
+            daily = (
+                eligible
+                if isinstance(trip, FlightQuery)
+                else offers_from_cards(cards, trip, filters, baggage_buffer=baggage_buffer)
+            )
+            if daily:
+                day_query = replace(trip, nearby_label=None) if trip.nearby_label else trip
+                nearby_rows[day_query] = DatePriceRow(
+                    departure_date=trip.departure_date,
+                    return_date=trip.return_date if isinstance(trip, RoundTrip) else None,
+                    price=min(offer.price for offer in daily),
+                    scope_bound=scope_bound,
+                )
         insight_for = getattr(source, "price_insight_for", None)
         insight, insight_error = insight_for(trip) if callable(insight_for) else (None, None)
         if insight is not None and not include_price_history and insight.history is not None:
@@ -659,6 +685,7 @@ def _attach_nearby_dates(
     *,
     source: _FlightSource,
     days: int,
+    nearby_rows: Optional[_NearbyRows],
     filters: OfferFilters,
     baggage_buffer: int,
     progress: Callable[[str], None],
@@ -681,6 +708,7 @@ def _attach_nearby_dates(
             filters=filters,
             baggage_buffer=baggage_buffer,
             progress=note,
+            observed=nearby_rows,
         )
         if grid is None:
             updated.append(result)
@@ -804,6 +832,9 @@ def search_flights(
         retry_backoff: Callable[[int, random.Random], float] = retry_backoff_seconds,
     ) -> SearchReport:
         grid_client: Optional[GoogleFlightsHttpSource] = None
+        nearby_rows: Optional[_NearbyRows] = (
+            {} if nearby_days and getattr(source, "transport", None) == "public_page" else None
+        )
         try:
             report = _run_search(
                 trips_to_search,
@@ -822,6 +853,7 @@ def search_flights(
                 filters=filters,
                 retry_backoff=retry_backoff,
                 include_price_history=include_price_history,
+                nearby_rows=nearby_rows,
             )
             client: _FlightSource = source
             if (
@@ -837,6 +869,7 @@ def search_flights(
                 report,
                 source=client,
                 days=nearby_days,
+                nearby_rows=nearby_rows,
                 filters=filters,
                 baggage_buffer=baggage_buffer,
                 progress=report_progress,
