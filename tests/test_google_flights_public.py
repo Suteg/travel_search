@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from random import Random
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlparse
 
 from selectolax.lexbor import LexborHTMLParser
@@ -177,7 +177,7 @@ class PublicFlightsSourceTests(unittest.TestCase):
                 ),
             ),
         )
-        with patch.object(source, "_read_page", return_value=(wrong, "")):
+        with patch.object(source, "_read_page", return_value=wrong):
             with self.assertRaisesRegex(Exception, "did not prove the requested route"):
                 source.fetch(query)
 
@@ -261,14 +261,11 @@ class PublicFlightsSourceTests(unittest.TestCase):
         query = RoundTrip("HAN", "SIN", OUT, BACK, adults=2, max_stops=0)
         outbound = _card("HAN", "SIN", OUT, "08:00", "TA101", "€100")
         returned = _card("SIN", "HAN", BACK, "09:00", "TA202", "€340")
-        html = "<div>HAN–SIN 8:00 AM Choose return round trip</div>"
         reads = []
 
         def read(trip, selected=None):
             reads.append(selected)
-            return ((outbound,) if selected is None else (returned,)), (
-                "<div>initial</div>" if selected is None else html
-            )
+            return (outbound,) if selected is None else (returned,)
 
         with patch.object(source, "_read_page", side_effect=read):
             offers = source.fetch(query)
@@ -326,8 +323,7 @@ class PublicFlightsSourceTests(unittest.TestCase):
             _card("SIN", "HAN", BACK, "09:00", "TA202", "€340"),
             _card("SIN", "HAN", BACK, "11:00", "TA204", "€340"),
         )
-        html = "<div>HAN–SIN 8:00 AM Choose return round trip</div>"
-        with patch.object(source, "_read_page", side_effect=[((outbound,), ""), (returns, html)]):
+        with patch.object(source, "_read_page", side_effect=[(outbound,), returns]):
             offers = source.fetch(query)
         self.assertEqual(len(offers), 2)
         self.assertEqual([offer.price for offer in offers], ["€340", "€340"])
@@ -336,15 +332,25 @@ class PublicFlightsSourceTests(unittest.TestCase):
         )
 
     def test_wrong_selected_outbound_echo_cannot_prove_a_complete_rt(self) -> None:
-        source = _source()
         query = RoundTrip("HAN", "SIN", OUT, BACK, adults=2, max_stops=0)
         outbound = _card("HAN", "SIN", OUT, "08:00", "TA101", "€100")
         returned = _card("SIN", "HAN", BACK, "09:00", "TA202", "€340")
         wrong = "<div>SGN–SIN 8:00 AM Choose return round trip</div>"
-        pages = [((outbound,), ""), ((returned,), wrong)]
-        with patch.object(source, "_read_page", side_effect=pages):
-            with self.assertRaisesRegex(Exception, "Selected outbound echo was not proven"):
+        client = Mock(spec=["get"])
+        client.get.side_effect = [
+            SweepHttpResponse(200, _context()),
+            SweepHttpResponse(200, _context() + wrong),
+        ]
+        source = PublicGoogleFlightsHttpSource(currency="EUR", client=client)
+        with patch(
+            "viajante.google_flights_public.parse_shopping_page",
+            side_effect=[(outbound,), (returned,)],
+        ):
+            with self.assertRaisesRegex(
+                GoogleFlightsMarkupError, "Selected outbound echo was not proven"
+            ):
                 source.fetch(query)
+        self.assertEqual(client.get.call_count, 2)
 
     def test_public_transport_is_get_only(self) -> None:
         query = FlightQuery("HAN", "SIN", OUT, adults=2, max_stops=0)
@@ -795,11 +801,7 @@ class PublicPartialRoundTripTests(unittest.TestCase):
         first_out = _card("HAN", "SIN", OUT, "08:00", "TA101", "€100")
         second_out = _card("HAN", "SIN", OUT, "10:00", "TA103", "€110")
         returned = _card("SIN", "HAN", BACK, "09:00", "TA202", "€340")
-        echo = "<div>HAN–SIN 8:00 AM Choose return round trip</div>"
-        pages = [
-            ((first_out, second_out), "initial board"),
-            ((returned,), echo),
-        ]
+        pages = [(first_out, second_out), (returned,)]
         checks = 0
 
         def deadline_on_second_outbound():
@@ -929,7 +931,7 @@ class PublicPackageEmptyTests(unittest.TestCase):
         source = _source()
         query = RoundTrip("HAN", "SIN", OUT, BACK, adults=2, max_stops=0)
         outbound = _card("HAN", "SIN", OUT, "08:00", "TA101", "€100")
-        with patch.object(source, "_read_page", side_effect=[((outbound,), ""), NoFlightsFound()]):
+        with patch.object(source, "_read_page", side_effect=[(outbound,), NoFlightsFound()]):
             with self.assertRaises(GoogleFlightsMarkupError):
                 source.fetch(query)
 

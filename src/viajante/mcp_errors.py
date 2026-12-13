@@ -98,7 +98,9 @@ def validation_body(errors: Sequence[Mapping[str, Any]]) -> str:
     return json.dumps(error_body(INVALID_PARAMETER, "; ".join(parts), field))
 
 
-def unknown_arguments_body(unknown: Sequence[str], declared: Iterable[str] = ()) -> str:
+def unknown_arguments_body(
+    unknown: Sequence[str], declared: Iterable[str] = (), *, alternative: Optional[str] = None
+) -> str:
     """JSON error body for top-level argument keys the tool does not declare.
 
     The message names the closest declared parameter for each key, and the routes grammar
@@ -106,6 +108,11 @@ def unknown_arguments_body(unknown: Sequence[str], declared: Iterable[str] = ())
     """
     names = sorted(declared)
     message = "unknown argument: " + ", ".join(unknown)
+    if alternative is not None:
+        message += f". These fields fit {alternative}. See get_guide(topic='{alternative}')."
+        body = error_body(INVALID_PARAMETER, message, unknown[0] if len(unknown) == 1 else None)
+        body["error"]["suggested_tool"] = alternative
+        return json.dumps(body)
     close = {key: difflib.get_close_matches(key, names, n=1) for key in unknown}
     hints = [f"{key} -> {match[0]}" for key, match in close.items() if match]
     if hints:

@@ -10,7 +10,7 @@ import threading
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from viajante.control import SearchCancelled, SearchDeadline
 from viajante.dates import search_dates, search_flex
@@ -147,7 +147,7 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
 
         def read(trip, selected=None):
             reads.append(selected)
-            return ((outbound,) if selected is None else (returned,)), _echo()
+            return (outbound,) if selected is None else (returned,)
 
         with patch.object(source, "_read_page", side_effect=read):
             offers = source.fetch(query)
@@ -181,9 +181,9 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
             if selected is not None:
                 source._url(trip, selected)  # the request encode; bad segments raise
                 reads.append(selected)
-                return (returned,), _echo("HAN–SIN", "10:00 AM")
+                return (returned,)
             reads.append(None)
-            return (bad, good), "board"
+            return (bad, good)
 
         with patch.object(source, "_read_page", side_effect=read):
             offers = source.fetch(query)
@@ -211,7 +211,7 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
         def read(trip, selected=None):
             if selected is not None:
                 source._url(trip, selected)  # the request encode; bad segments raise
-            return (bad,), "board"
+            return (bad,)
 
         with patch.object(source, "_read_page", side_effect=read):
             with self.assertRaisesRegex(ValueError, "not contiguous"):
@@ -226,18 +226,13 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
             _card("HAN", "SIN", OUT, "12:00", "TA105", "€100"),
         )
         returned = _card("SIN", "HAN", BACK, "09:00", "TA202", "€340")
-        echoes = {
-            "08:00": _echo("HAN–SIN", "8:00 AM"),
-            "10:00": _echo("HAN–SIN", "10:00 AM"),
-            "12:00": _echo("HAN–SIN", "12:00 PM"),
-        }
         reads: list[str] = []
 
         def read(trip, selected=None):
             if selected is None:
-                return outs, "board"
+                return outs
             reads.append(selected.segments[0].departure)
-            return (returned,), echoes[selected.segments[0].departure]
+            return (returned,)
 
         with patch.object(source, "_read_page", side_effect=read):
             offers = source.fetch(query)
@@ -259,10 +254,10 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
             nonlocal calls
             calls += 1
             if selected is None:
-                return outs, "board"
+                return outs
             if selected.departure == "10:00":
                 raise GoogleFlightsBlocked("Google Flights HTTP 429", status=429)
-            return (returned,), _echo("HAN–SIN", "8:00 AM")
+            return (returned,)
 
         with patch.object(source, "_read_page", side_effect=read):
             offers = source.fetch(query)
@@ -323,10 +318,10 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
             nonlocal reads
             reads += 1
             if selected is None:
-                return outs, "board"
+                return outs
             if selected.departure == "08:00":
                 raise GoogleFlightsMarkupError("unreadable return page")
-            return (returned,), _echo("HAN–SIN", "10:00 AM")
+            return (returned,)
 
         with patch.object(source, "_read_page", side_effect=read):
             offers = source.fetch(query)
@@ -336,7 +331,6 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
         self.assertIsInstance(partial_error, GoogleFlightsMarkupError)
 
     def test_missing_or_mismatched_selected_echo_never_proves_a_package(self) -> None:
-        source = _source()
         query = RoundTrip("HAN", "SIN", OUT, BACK, adults=2, max_stops=0)
         outbound = _card("HAN", "SIN", OUT, "08:00", "TA101", "€100")
         returned = _card("SIN", "HAN", BACK, "09:00", "TA202", "€340")
@@ -345,11 +339,22 @@ class PublicRoundTripEdgeTests(unittest.TestCase):
             "<div>HAN–SIN 9:00 AM Choose return round trip</div>",
             "<div>Choose return round trip</div>",
         ):
-            pages = [((outbound,), "board"), ((returned,), bad_html)]
             with self.subTest(html=bad_html):
-                with patch.object(source, "_read_page", side_effect=pages):
-                    with self.assertRaisesRegex(Exception, "Selected outbound echo was not proven"):
+                client = Mock(spec=["get"])
+                client.get.side_effect = [
+                    SweepHttpResponse(200, _context()),
+                    SweepHttpResponse(200, _context() + bad_html),
+                ]
+                source = PublicGoogleFlightsHttpSource(currency="EUR", client=client)
+                with patch(
+                    "viajante.google_flights_public.parse_shopping_page",
+                    side_effect=[(outbound,), (returned,)],
+                ):
+                    with self.assertRaisesRegex(
+                        GoogleFlightsMarkupError, "Selected outbound echo was not proven"
+                    ):
                         source.fetch(query)
+                self.assertEqual(client.get.call_count, 2)
 
     def test_serial_gets_stops_after_a_blocked_page_body(self) -> None:
         class Client:

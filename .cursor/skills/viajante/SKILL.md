@@ -11,7 +11,7 @@ Local Google Flights and hotel search. No implied home hub. Fetch locale is Engl
 
 | You have | Do this |
 | --- | --- |
-| MCP tools listed | You are connected. Read `status`, `completeness`, and `empty_reason` before the rows. `get_guide` is the long rules. `get_runtime_info` is the running version. |
+| MCP tools listed | You are connected. Read `status`, `completeness`, and `empty_reason` before the rows. Check `get_runtime_info`. If available, use `get_guide(topic="choose")` for the task index. |
 | A shell, nothing installed | Primary: `npx -y @viajante/mcp` (needs `uv` and Python 3.10+). No Node: `uvx --from viajante[mcp] viajante-mcp`. Client JSON: [mcp.md](mcp.md). The npx launcher includes the browser extra; the uvx line does not. |
 | The `viajante` CLI only | `viajante <cmd> --help`. `viajante --version` before a new flag. Hotels need `--currency`. This install has no MCP server. |
 | Python | `from viajante import get_flights, search_flights, search_hotels, validate_itinerary`. `get_flights` takes a route spec (`JFK-LHR:YYYY-MM-DD`), not a sentence. `search_hotels` defaults to Booking (browser extra); pass `source="google"` and `currency`. `get_hotel_details(report, query_index, offer_index)` is not the MCP `selection_id` form. |
@@ -39,13 +39,15 @@ Fuzzy timing (for example, “late October / early November”) is not an ISO wi
 | Executing package and schema versions (offline) | `get_runtime_info` | `viajante --version` |
 | Ambiguous city or IATA | `lookup_airports` | `viajante airports` |
 | Named route and date | `search_flights` (`routes`; `nearby_days` N for a ±N grid) | `viajante flights` (`--nearby-days`) |
-| Cheapest week (max 31 days) | `search_dates` (`route`, `start`, `end`) | `viajante dates` |
+| Daily prices across a date range (max 31 days) | `search_dates` (`route`, `start`, `end`) | `viajante dates` |
 | ±N around one date, then one shop | `search_flex` (`route`, `around`, `flex`) | `viajante flex` |
 | Dest triage from a named origin | `search_explore` (`origin`, `start` or `month`) | `viajante explore` (`--from` or `--month`; `--max-stops` 0 or 1) |
 | Stay only | `search_hotels` (`location`, `check_in`, `check_out`, `currency`; default source google) | `viajante hotels` (CLI default source Booking) |
-| Room rates for one finalist (Skiplagged, USD) | `search_hotel_rooms` (`check_in`, `check_out`, then `hotel_id` or `hotel_name` + `city`) | `viajante hotel-rooms` |
+| A property returned by a search (optional fresh room quote) | `get_hotel_details` (`selection_id`, optional `room_rates`) | — |
+| Direct room rates (Skiplagged, USD) | `search_hotel_rooms` (`check_in`, `check_out`, then `hotel_id` or `hotel_name` + `city`) | `viajante hotel-rooms` |
 | Flights then hotel | `search_trip` (`routes`, `location`) | `viajante trip` |
 | Split tickets, opt-in (hub self-transfer or mixed one-ways) | `search_split_tickets` (`route`, optional `via`, `trip="rt"`) | `viajante flights --split-tickets` |
+| Already returned one-way pools (local, unprotected) | `combine_flights` (ordered `result_id` references from `search_flights` with `incremental=true`) | — |
 | Hidden-city / Skiplagged | `search_hidden_city` (`route`, `departure`) | `viajante hidden-city` |
 | Named award vs cash (local) | `compare_awards` (`offer`) | `viajante awards` |
 | Transfer table (local) | `lookup_transfers` (`program`, `points`) | `viajante points` |
@@ -55,8 +57,11 @@ Fuzzy timing (for example, “late October / early November”) is not an ISO wi
 | Split stay totals by nights per person (local) | `split_stay_costs` (`stays`, `roster`, `currency`) | — |
 | Recorded prices for one query (local read of the opt-in log; no forecast) | `price_history` (`kind`, `route` or `location`, `currency`) | `viajante history` |
 | Re-run a saved search on demand and report the change (writes the watch; no scheduler) | `watch_price` (`name`; `kind` + `params` to save) | `viajante watch` |
-| Long operational guide (same text as `viajante://guide`) | `get_guide` | — |
+| Read retained historical watch quotes (local) | `get_travel_memory` (optional `name`) | — |
+| Call template or full `viajante://guide` | `get_guide` (tool name as `topic` or omit for full guide) | — |
 | Check a draft reply against this process's search evidence (local) | `verify_answer` (`answer`) | — |
+
+For a recent flight, copy `offer.evidence.evidence_id` into `{"evidence_id":"<id>"}`. Use the selector alone as a leg for local validation or as the offer for a fresh recheck. With a hotel selection, use `get_hotel_details` once. Never fetch the same rates twice.
 
 Do not brute-force a date matrix when dates/flex/explore exist. `search_trip` rejects children/infants (hotel occupancy is adults-only). Omit `trip_total` if either side misses, dates miss, or currencies differ.
 
@@ -103,7 +108,7 @@ Hotel reports stamp `viajante_version`. Run batches sequentially and inspect eve
 
 `--fetch auto`: public-page sweep. Explicit detail needs Playwright. A provider block (including RPC 13) never switches backends; it stops pending work. `markup_drift` does not fall back. Sweep needs no Chromium. Detail and Booking sleep ~4.5–6s between queries. Never shorten that or parallelize. One MCP search at a time. A second search while one is running raises `a viajante search is already running in this process` immediately. That is not `MCP error -32001: Request timed out`; do not treat timeouts as lock-busy or retry them in a long wait loop. `lookup_airports` may run during a search.
 
-`search_dates` is a per-day public-page window (HTTP GETs) and has no `fetch` parameter; installing Chromium cannot switch it to detail. `fetch=detail` applies only to `search_flights`, and requires the browser extra and Chromium in the MCP environment. Optional MCP `country` is Google `gl` (origin market). Omit when unset. Do not pass a destination ISO.
+`search_dates` is a per-day public-page window (HTTP GETs) and has no `fetch` parameter; installing Chromium cannot switch it to detail. When listed, `fetch=detail` requires the browser extra and Chromium in the MCP environment. Optional MCP `country` is Google `gl` (origin market). Omit when unset. Do not pass a destination ISO.
 
 Unnamed `baggage_buffer` is 0. The public-page transport sends `carry_on` (one bag for the whole party, not per passenger), `airlines`, `exclude_airlines` and `alliance`; every page must echo them or the read fails. The page applied an airline exclusion in a live check, but not for every card, so viajante also drops excluded and carrier-unknown cards locally; operator and codeshare evidence is limited. It refuses named checked `bags`, `exclude_alliance`, `exclude_basic_economy`, and multi-city (use `fetch=detail`) before network work. For a one-way search, `auto` and `sweep` also send the clock bounds (`depart_after`, `depart_before`, `depart_window`, `arrive_before`, `arrive_after`), `max_duration`, `max_layover`, `price_cap`, `less_emissions` and `hide_separate_tickets` to the page; each must be echoed, and the local filter still runs on every row. `less_emissions` and `hide_separate_tickets` are refused on detail, round-trip and multi-city. `search_explore` needs the browser extra and accepts only one adult in economy. Detail refuses bag and carrier filters. Do not remove requested filters silently; a base-fare search is a separate scenario. Round-trip results complete up to eight owned outbound selections and remain scope-bound/partial. Automatic typical-price fanout is disabled. `VIAJANTE_SWEEP_MODE=conservative` caps HTTP/2 dispatch at two instead of eight. Do not invent a bag fee.
 
@@ -113,7 +118,7 @@ No implied home hub. Use the origin the user named. If unnamed, ask.
 
 1. Shortlist from vibe plus a rough band for **that** origin only. Do not invent a fare or reuse another origin's band.
 2. Fixed natural dates first (one out + one back per dest). `--top 3`.
-3. ±1 day only on 1–3 finalists. Around/±N on a named route is flex. Cheapest week is dates.
+3. ±1 day only on 1–3 finalists. Around/±N on a named route is flex. Use dates for a named interval.
 4. Retry only failed legs.
 
 ## Report

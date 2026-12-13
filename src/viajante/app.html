@@ -550,6 +550,11 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     });
     // Coverage and filter notes stay in the result the agent reads; the view shows offers.
     // A result with no query rows still says why in one box.
+    if (Array.isArray(data.patch)) {
+      var count = data.patch.length;
+      list.appendChild(el("div", "empty", count ? plural(count, "changed field") : "No changes"));
+      return;
+    }
     if (!rows.length) {
       var reason = data.empty_reason;
       list.appendChild(el("div", "empty", data.empty_note || (reason && REASON_TEXT[reason]) || data.completeness_note || REASON_TEXT.not_loaded));

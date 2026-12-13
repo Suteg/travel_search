@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import random
 import threading
 import time
@@ -9,6 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal, Optional, Protocol, Sequence, Tuple
 
+from viajante.adaptive import budget_candidates, run_budgeted
 from viajante.control import (
     SearchDeadline,
     checkpoint,
@@ -30,6 +32,7 @@ from viajante.flight_offers import (
     _recommend,
     _shop_offers,
     compare_nonstop_vs_one_stop,
+    offers_from_cards,
     validate_sort,
 )
 from viajante.flight_packages import _packaged_eligible, package_shop_filters
@@ -57,6 +60,7 @@ from viajante.google_flights_public import PublicGoogleFlightsHttpSource as Goog
 from viajante.google_flights_public import classify_failure
 from viajante.history import recorded_flights
 from viajante.models import (
+    DatePriceRow,
     FetchBackend,
     FlightCabin,
     FlightQuery,
@@ -247,6 +251,9 @@ def _empty_excluded_flight_report(
     )
 
 
+_NearbyRows = dict[FlightQuery | RoundTrip, DatePriceRow]
+
+
 def _run_search(
     trips: Sequence[Trip],
     *,
@@ -265,9 +272,16 @@ def _run_search(
     filters: OfferFilters = NO_OFFER_FILTERS,
     retry_backoff: Callable[[int, random.Random], float] = retry_backoff_seconds,
     include_price_history: bool = False,
+    nearby_rows: Optional[_NearbyRows] = None,
+    progress_offset: int = 0,
+    progress_total: Optional[int] = None,
 ) -> SearchReport:
     report_progress = progress or (lambda _: None)
     results: list[QueryResult] = []
+
+    def announce(index: int, trip: Trip) -> None:
+        total = progress_total or len(trips)
+        report_progress(f"[{progress_offset + index + 1}/{total}] {_progress_label(trip)}")
 
     def _success_from_cards(trip: Trip, cards: Sequence[RawFlightCard]) -> QuerySuccess:
         packaged = len(trip.legs) > 1
@@ -287,6 +301,26 @@ def _run_search(
             extra = card_error(trip)
             if extra is not None:
                 page_errors = (*page_errors, extra)
+        if (
+            nearby_rows is not None
+            and not page_errors
+            and isinstance(trip, (FlightQuery, RoundTrip))
+        ):
+            # Use the calendar's fare pool. A display shortlist can hide the cheapest
+            # fare, and package ranking may stop after only the first passing chunk.
+            daily = (
+                eligible
+                if isinstance(trip, FlightQuery)
+                else offers_from_cards(cards, trip, filters, baggage_buffer=baggage_buffer)
+            )
+            if daily:
+                day_query = replace(trip, nearby_label=None) if trip.nearby_label else trip
+                nearby_rows[day_query] = DatePriceRow(
+                    departure_date=trip.departure_date,
+                    return_date=trip.return_date if isinstance(trip, RoundTrip) else None,
+                    price=min(offer.price for offer in daily),
+                    scope_bound=scope_bound,
+                )
         insight_for = getattr(source, "price_insight_for", None)
         insight, insight_error = insight_for(trip) if callable(insight_for) else (None, None)
         if insight is not None and not include_price_history and insight.history is not None:
@@ -352,7 +386,7 @@ def _run_search(
         and all(isinstance(trip, (FlightQuery, RoundTrip)) for trip in trips)
     ):
         for index, trip in enumerate(trips):
-            report_progress(f"[{index + 1}/{len(trips)}] {_progress_label(trip)}")
+            announce(index, trip)
         # fetch_many settles every failure after its first send per trip, so this fallback only
         # sees a batch that raised before any request went out. A resend here cannot repeat one.
         try:
@@ -413,7 +447,7 @@ def _run_search(
                 )
             )
             continue
-        report_progress(f"[{index + 1}/{len(trips)}] {_progress_label(trip)}")
+        announce(index, trip)
         result = _search_one(trip)
         results.append(result)
         if isinstance(result, QueryFailure) and result.error.code == SearchErrorCode.BLOCKED:
@@ -478,6 +512,8 @@ def get_flights(
     deadline_seconds: Optional[float] = None,
     nearby_days: int = 0,
     include_price_history: bool = False,
+    query_budget: Optional[int] = None,
+    adaptive_days: int = 0,
 ) -> SearchReport:
     """One-shot flight search from a route spec or trips.
 
@@ -518,6 +554,8 @@ def get_flights(
         "deadline_seconds": deadline_seconds,
         "nearby_days": nearby_days,
         "include_price_history": include_price_history,
+        "query_budget": query_budget,
+        "adaptive_days": adaptive_days,
     }
 
     def _search(trips: Sequence[Trip]) -> SearchReport:
@@ -659,6 +697,7 @@ def _attach_nearby_dates(
     *,
     source: _FlightSource,
     days: int,
+    nearby_rows: Optional[_NearbyRows],
     filters: OfferFilters,
     baggage_buffer: int,
     progress: Callable[[str], None],
@@ -681,6 +720,7 @@ def _attach_nearby_dates(
             filters=filters,
             baggage_buffer=baggage_buffer,
             progress=note,
+            observed=nearby_rows,
         )
         if grid is None:
             updated.append(result)
@@ -730,6 +770,8 @@ def search_flights(
     deadline_seconds: Optional[float] = None,
     nearby_days: int = 0,
     include_price_history: bool = False,
+    query_budget: Optional[int] = None,
+    adaptive_days: int = 0,
 ) -> SearchReport:
     if not queries:
         raise ValueError("at least one query is required")
@@ -773,6 +815,9 @@ def search_flights(
     )
     currency, baggage_buffer, country = prepared.currency, prepared.baggage_buffer, prepared.country
     trips, planned = prepared.trips, prepared.backend
+    candidates = budget_candidates(
+        trips or original, query_budget, adaptive_days, planned, nearby_days
+    )
     if not trips:
         return _empty_excluded_flight_report(original, currency=currency)
     report_progress = progress or (lambda _: None)
@@ -804,9 +849,12 @@ def search_flights(
         retry_backoff: Callable[[int, random.Random], float] = retry_backoff_seconds,
     ) -> SearchReport:
         grid_client: Optional[GoogleFlightsHttpSource] = None
+        nearby_rows: Optional[_NearbyRows] = (
+            {} if nearby_days and getattr(source, "transport", None) == "public_page" else None
+        )
         try:
-            report = _run_search(
-                trips_to_search,
+            run = functools.partial(
+                _run_search,
                 top=top,
                 source=source,
                 sleep=interruptible_sleep,
@@ -822,7 +870,19 @@ def search_flights(
                 filters=filters,
                 retry_backoff=retry_backoff,
                 include_price_history=include_price_history,
+                nearby_rows=nearby_rows,
             )
+            if query_budget is not None:
+                offset = 0
+
+                def wave(batch: Sequence[Trip]) -> SearchReport:
+                    nonlocal offset
+                    result = run(batch, progress_offset=offset, progress_total=count)
+                    offset += len(batch)
+                    return result
+
+                return run_budgeted(candidates, query_budget, wave)
+            report = run(trips_to_search)
             client: _FlightSource = source
             if (
                 nearby_days
@@ -837,6 +897,7 @@ def search_flights(
                 report,
                 source=client,
                 days=nearby_days,
+                nearby_rows=nearby_rows,
                 filters=filters,
                 baggage_buffer=baggage_buffer,
                 progress=report_progress,
@@ -846,8 +907,9 @@ def search_flights(
                 grid_client.close()
             source.close()
 
-    noun = "query" if len(trips) == 1 else "queries"
-    report_progress(f"fetch: {planned} ({len(trips)} {noun})")
+    count = len(trips) if query_budget is None else min(len(candidates), query_budget)
+    noun = "query" if count == 1 else "queries"
+    report_progress(f"fetch: {planned} ({count} {noun})")
     report = execute(
         trips,
         source=source,

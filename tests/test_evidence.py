@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import _isolate  # noqa: F401
 import unittest
+from unittest.mock import patch
 
-from viajante import evidence
+from viajante import evidence, mcp_handlers
+from viajante.control import SearchCancelled
 
 URL = "https://www.google.com/travel/flights?hl=en&curr=USD&booking_token=abc"
 FLIGHTS = {
@@ -92,6 +94,72 @@ class VerifyAnswerTests(unittest.TestCase):
             evidence.verify_answer("1 USD, then 291 USD")["unowned"],
             [{"kind": "amount", "text": "1 USD"}],
         )
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        evidence.clear()
+        mcp_handlers._CACHE.clear()
+        self.addCleanup(evidence.clear)
+        self.addCleanup(mcp_handlers._CACHE.clear)
+
+    def test_replays_share_indexes_but_never_caller_mutations(self) -> None:
+        @mcp_handlers._cached
+        def search():
+            offer = {"price": 291, "evidence": {"evidence_id": "id", "currency": "USD"}}
+            return mcp_handlers._owned({"currency": "USD", "offers": [offer]})
+
+        original = search()
+        original["offers"][0]["price"] = 901
+        self.assertTrue(evidence.verify_answer("USD 291")["ok"])
+        self.assertIsNotNone(evidence.find_offer("id", 291, "USD"))
+        with patch.object(evidence, "_Owned", side_effect=AssertionError("rescanned")):
+            replay = search()
+            self.assertEqual(replay["offers"][0]["price"], 291)
+            replay["offers"][0]["evidence"]["currency"] = "EUR"
+            found = evidence.find_offer("id", 291, "USD")
+            found["evidence"]["currency"] = "GBP"
+            self.assertEqual(search()["offers"][0]["evidence"]["currency"], "USD")
+            self.assertIsNone(evidence.find_offer("id", 291, "EUR"))
+            self.assertIsNone(evidence.find_offer("id", 901, "USD"))
+            self.assertIsNotNone(evidence.find_offer("id", 291, "USD"))
+            self.assertFalse(evidence.verify_answer("USD 901")["ok"])
+            self.assertEqual(evidence.verify_answer("USD 291")["searches"], 3)
+        for _ in range(evidence.LEDGER_SIZE):
+            evidence.record({"currency": "EUR", "price": 900})
+        self.assertIsNone(evidence.find_offer("id", 291, "USD"))
+        self.assertFalse(evidence.verify_answer("USD 291")["ok"])
+        self.assertTrue(search()["cached"])
+        self.assertTrue(evidence.verify_answer("USD 291")["ok"])
+
+    def test_cancelled_replay_at_capacity_preserves_every_original_slot(self) -> None:
+        evidence.record({"currency": "USD", "price": 291})
+        same = evidence.Snapshot(
+            {"price": 410, "currency": "EUR"}, {"sel_one": ("hotel", "original", 0, 0)}
+        )
+        for _ in range(evidence.LEDGER_SIZE - 1):
+            evidence.record_snapshot(same)
+
+        def stop():
+            raise SearchCancelled()
+
+        with self.assertRaises(SearchCancelled):
+            evidence.record_snapshot(same, cancelled=stop)
+        checked = evidence.verify_answer("USD 291 and EUR 410")
+        self.assertTrue(checked["ok"])
+        self.assertEqual(checked["searches"], evidence.LEDGER_SIZE)
+        self.assertEqual(evidence.selected_reference("sel_one", "hotel"), ("original", 0, 0))
+
+    def test_offer_index_checks_each_currency_and_keeps_first_match(self) -> None:
+        proof = {"evidence_id": "id", "currency": "EUR"}
+        rows = [
+            {"price": 70, "evidence": proof, "currency": currency, "row": i}
+            for i, currency in enumerate(("USD", "eur", "EUR"))
+        ]
+        evidence.record({"offers": rows})
+        self.assertEqual(evidence.find_offer("id", 70, "EUR")["row"], 1)
+        self.assertEqual(evidence.find_offer("id", 70, "USD")["row"], 0)
+        self.assertIsNone(evidence.find_offer("id", 71, "EUR"))
 
 
 if __name__ == "__main__":

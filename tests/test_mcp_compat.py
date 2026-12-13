@@ -108,6 +108,8 @@ NETWORK_TOOLS = {
 WRITING_TOOLS = {"watch_price"}
 LOCAL_TOOLS = {
     "get_runtime_info",
+    "combine_flights",
+    "get_travel_memory",
     "lookup_airports",
     "compare_awards",
     "lookup_transfers",
@@ -122,7 +124,7 @@ LOCAL_TOOLS = {
 
 class _StateDir(unittest.TestCase):
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(prefix="viajante-tests-")
         self.addCleanup(tmp.cleanup)
         env = patch.dict(os.environ, {"VIAJANTE_STATE_DIR": tmp.name})
         env.start()
@@ -157,6 +159,22 @@ class ToolMetadataTests(_StateDir):
 
     def test_tool_set_is_the_documented_one(self) -> None:
         self.assertEqual(set(self.tools), NETWORK_TOOLS | LOCAL_TOOLS)
+
+    def test_dispatch_does_not_rebuild_the_catalogue_or_skip_validation(self) -> None:
+        async def calls():
+            with patch.object(self.server, "list_tools", side_effect=AssertionError("relisted")):
+                ok = await self.server.call_tool("get_runtime_info", {})
+                bad = await self.server.call_tool("search_flights", {"routs": []})
+                with patch.object(mcp_server, "run_lookup_tool", AsyncMock(return_value={})):
+                    broken = await self.server.call_tool("verify_answer", {"answer": "test"})
+            self.assertFalse(ok.is_error)
+            self.assertEqual(ok.structured_content, json.loads(_text(ok)))
+            self.assertTrue(bad.is_error)
+            self.assertEqual(_error_body(bad)["field"], "routs")
+            self.assertIn("routs -> routes", _text(bad))
+            self.assertTrue(broken.is_error, "a missing output envelope must fail validation")
+
+        asyncio.run(calls())
 
     def test_server_info_carries_the_package_version(self) -> None:
         self.assertEqual(self.server.version, package_version())
@@ -232,10 +250,10 @@ class ToolMetadataTests(_StateDir):
                     self.assertEqual(search.await_count + look.await_count, 1, name)
 
         _session_call(self.server, calls)
-        # room_rates defaults false, so that call stays off the search worker.
+        # Reading a quote and listing watches both stay off the search worker.
         self.assertEqual(
             {n for n, kind in used if kind == "search"},
-            NETWORK_TOOLS - {"get_hotel_details"},
+            NETWORK_TOOLS - {"get_hotel_details", "watch_price"},
         )
 
         async def rates(session):
@@ -259,6 +277,8 @@ class ToolMetadataTests(_StateDir):
             "get_runtime_info": {},
             "get_guide": {},
             "price_history": {"route": "JFK-LHR"},
+            "combine_flights": {"legs": [{"result_id": "expired"}] * 2},
+            "get_travel_memory": {},
             "lookup_airports": {"query": "NRT", "limit": 1},
             "lookup_transfers": {"program": "aeroplan", "points": 50000},
             "plan_stay_blocks": {"roster": {"2026-12-01": ["Ana"], "2026-12-02": ["Ana"]}},
@@ -296,7 +316,11 @@ class ToolMetadataTests(_StateDir):
             results = _session_call(self.server, calls)
         for name, result in results.items():
             with self.subTest(tool=name):
-                self.assertFalse(result.is_error, _text(result))
+                if name == "combine_flights":
+                    self.assertTrue(result.is_error)
+                    self.assertIn("result_id", _error_body(result)["message"])
+                else:
+                    self.assertFalse(result.is_error, _text(result))
 
 
 @NEEDS_SDK
@@ -650,6 +674,11 @@ class GuideTests(_StateDir):
         ]
         self.assertGreater(len(sentences), 60)
         changed_transport_rules = {
+            # Explicit range vs flexible shop, and detail is available on other flight tools.
+            "search_dates is the cheapest week.",
+            "search_flex is ±N around a named date.",
+            "fetch=detail applies only to search_flights and needs the browser extra plus "
+            "Chromium in the MCP environment.",
             "search_dates is HTTP-calendar only and has no fetch parameter.",
             "Prefer bags / carry_on on the shopping request so Google prices the bag.",
             # A proxied 429 or an unwritable state directory may have no recorded wait.
@@ -1143,7 +1172,14 @@ class SplitTicketStdioTests(_StateDir):
         until = time.time() + 300
         note_rate_limited(300.0, until - 300, file=GOOGLE_RATE_LIMIT_FILE)
         params = StdioServerParameters(
-            command=sys.executable, args=["-m", "viajante.mcp_server"], env={**os.environ}
+            command=sys.executable,
+            # Share the parent's frozen date and the temporary state holding the cooldown.
+            args=[
+                "-c",
+                f"import sys; sys.path.insert(0, {str(Path(__file__).parent)!r}); "
+                "import _isolate; from viajante.mcp_server import main; main([])",
+            ],
+            env={**os.environ},
         )
 
         async def calls():

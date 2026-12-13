@@ -12,6 +12,8 @@ import re
 import unittest
 from pathlib import Path
 
+from viajante.mcp_catalog import USES
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -50,7 +52,7 @@ class DesktopExtensionTests(unittest.TestCase):
         self.assertEqual(set(listed), registered)
         self.assertFalse(self.manifest["tools_generated"])
         for tool in self.manifest["tools"]:
-            self.assertTrue(tool["description"].strip(), tool["name"])
+            self.assertEqual(tool["description"], USES[tool["name"]].intent)
 
     def test_every_description_is_a_name_not_a_verdict(self) -> None:
         text = json.dumps(self.manifest["tools"]).casefold()

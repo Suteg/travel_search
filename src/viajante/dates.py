@@ -1028,6 +1028,7 @@ def nearby_date_grid(
     filters: OfferFilters,
     baggage_buffer: int,
     progress: Callable[[str], None],
+    observed: Optional[dict[FlightQuery | RoundTrip, DatePriceRow]] = None,
 ) -> Optional[NearbyDates]:
     """Cheapest fare per day for ±days around `trip`, via the date-calendar sweep.
 
@@ -1058,6 +1059,7 @@ def nearby_date_grid(
             filters,
             baggage_buffer,
             by_fare=True,
+            observed=observed,
         )
     except Exception as exc:
         rows = _error_rows(start, end, classify_failure(exc), nights=nights)
@@ -1178,12 +1180,52 @@ def _sweep_per_day(
     cards_by_day: Optional[dict[date, tuple[RawFlightCard, ...]]] = None,
     *,
     by_fare: bool = False,
+    observed: Optional[dict[FlightQuery | RoundTrip, DatePriceRow]] = None,
 ) -> tuple[DatePriceRow, ...]:
     day_queries: list[tuple[date, FlightQuery | RoundTrip]] = []
     cursor = start
     while cursor <= end:
         day_queries.append((cursor, _day_trip(seed, cursor, nights)))
         cursor = shift_day(cursor, 1)
+    # A nearby grid only needs fares. Reuse priced, fully parsed days from this
+    # search, never an empty, failed or partial load. The complete day query
+    # includes every provider option and the return date. Local filters, currency,
+    # market and source are fixed for the lifetime of this dictionary.
+    missing = day_queries
+    if observed is not None:
+        missing = [(day, query) for day, query in day_queries if query not in observed]
+        if not missing:
+            return tuple(observed[query] for _, query in day_queries)
+    try:
+        rows = _sweep_queries(
+            source, seed, missing, nights, progress, filters, baggage_buffer, cards_by_day, by_fare
+        )
+    except Exception as exc:
+        if observed is None:
+            raise
+        rows = tuple(_row_from_day_error(day, exc, _return_for(day, nights)) for day, _ in missing)
+    if observed is None:
+        return rows
+    fetched = {query: row for (_, query), row in zip(missing, rows, strict=True)}
+    for query, row in fetched.items():
+        if _priced_day(row) and not row.page_errors:
+            observed[query] = row
+    return tuple(
+        observed[query] if query in observed else fetched[query] for _, query in day_queries
+    )
+
+
+def _sweep_queries(
+    source: DaySource,
+    seed: FlightQuery | RoundTrip,
+    day_queries: list[tuple[date, FlightQuery | RoundTrip]],
+    nights: Optional[int],
+    progress: Callable[[str], None],
+    filters: OfferFilters,
+    baggage_buffer: int,
+    cards_by_day: Optional[dict[date, tuple[RawFlightCard, ...]]],
+    by_fare: bool,
+) -> tuple[DatePriceRow, ...]:
     span = len(day_queries)
 
     def row_for(day: date, day_query: FlightQuery | RoundTrip, result: Any) -> DatePriceRow:

@@ -17,6 +17,7 @@ import contextlib
 import functools
 import hashlib
 import inspect
+import io
 import json
 import math
 import os
@@ -27,6 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from datetime import datetime
 from decimal import Decimal
+from itertools import islice
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from viajante.control import check_cancelled
@@ -44,9 +46,11 @@ from viajante.storage import (
 
 ENV_RECORD = "VIAJANTE_PRICE_HISTORY"
 HISTORY_FILE = "price-history.jsonl"
-# ponytail: every record rewrites the whole file atomically (read, append, trim) under an
-# exclusive lock. At this cap that is a ~1 MB rewrite; upgrade: O_APPEND plus periodic
-# compaction if the cap grows.
+# Only an all-valid log can be rotated without checking for unknown rows.
+# Re-read and fingerprint the actual bytes: a different process can replace the file.
+_clean_log: Optional[tuple[bytes, int]] = None
+_last_series: Optional[tuple[tuple[object, ...], str]] = None
+_SERIES_CACHE_BYTES = 64 * 1024
 MAX_ENTRIES = 2000
 DEFAULT_OBSERVATION_LIMIT = 20
 SCHEMA_VERSION = 1
@@ -115,9 +119,12 @@ def _positive_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+_decode_line = json.JSONDecoder().decode
+
+
 def _valid(line: bytes) -> Optional[dict]:
     try:
-        row = json.loads(line.decode("utf-8"))
+        row = _decode_line(line.decode("utf-8"))
     except ValueError:  # includes UnicodeDecodeError
         return None
     if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in _TEXT_FIELDS):
@@ -158,13 +165,16 @@ def _valid(line: bytes) -> Optional[dict]:
     return row
 
 
-def _lines() -> list[bytes]:
-    """Non-empty lines of the log. A missing file is empty; any other read error raises."""
+def _log_bytes() -> bytes:
+    """Always read the file, including on an index hit. Only absence is empty."""
     try:
-        data = read_optional_bytes(_path())
+        return read_optional_bytes(_path()) or b""
     except OSError as exc:
         raise UnreadableStateError(read_failure_reason(exc, _SUBJECT)) from exc
-    return [] if data is None else [line for line in data.split(b"\n") if line.strip()]
+
+
+def _lines(data: bytes) -> list[bytes]:
+    return [line for line in data.split(b"\n") if line.strip()]
 
 
 def read_observations() -> list[dict]:
@@ -172,7 +182,55 @@ def read_observations() -> list[dict]:
 
     Only a missing file is an empty log. Any other read error raises UnreadableStateError.
     """
-    return [row for row in map(_valid, _lines()) if row is not None]
+    return _decode_log(_log_bytes(), None)
+
+
+def _decode_log(data: bytes, digest: Optional[bytes]) -> list[dict]:
+    global _clean_log
+    cached = _clean_log
+    with io.BytesIO(data) as lines:
+        if cached is not None and digest == cached[0]:
+            # Each line of these exact bytes passed _valid. Decode in bounded
+            # groups so the JSON decoder shares the field names across rows.
+            rows: list[dict] = []
+            while chunk := list(islice(lines, 128)):
+                rows.extend(json.loads(b"[" + b",".join(chunk) + b"]"))
+            return rows
+        rows = [row for row in map(_valid, lines) if row is not None]
+        if digest is not None and data.endswith(b"\n") and data.count(b"\n") == len(rows):
+            _clean_log = (digest, len(rows))
+        return rows
+
+
+def _trim(data: bytes, added: list[bytes]) -> bytes:
+    """Rotate a known clean log in one copy. Unknown lines always survive trimming."""
+    global _clean_log
+    cached = _clean_log
+    if (
+        cached is not None
+        and len(added) <= MAX_ENTRIES
+        and hashlib.sha256(data).digest() == cached[0]
+        and all(_valid(line) is not None for line in added)
+    ):
+        count = cached[1] + len(added)
+        start = 0
+        for _ in range(count - MAX_ENTRIES):
+            start = data.index(b"\n", start) + 1
+        result = b"".join((memoryview(data)[start:], b"\n".join(added), b"\n"))
+        _clean_log = (hashlib.sha256(result).digest(), min(count, MAX_ENTRIES))
+        return result
+
+    lines = _lines(data)
+    lines.extend(added)
+    if len(lines) < MAX_ENTRIES:
+        return b"\n".join([*lines, b""])
+    valid = [index for index, line in enumerate(lines) if _valid(line) is not None]
+    dropped = set(valid[:-MAX_ENTRIES])
+    kept = [line for index, line in enumerate(lines) if index not in dropped]
+    result = b"\n".join([*kept, b""])
+    if len(valid) == len(lines):
+        _clean_log = (hashlib.sha256(result).digest(), len(kept))
+    return result
 
 
 def append_observations(entries: Sequence[Mapping[str, Any]]) -> None:
@@ -183,14 +241,11 @@ def append_observations(entries: Sequence[Mapping[str, Any]]) -> None:
     if not entries:
         return
     new_lines = [
-        json.dumps(dict(row), ensure_ascii=False, sort_keys=True).encode("utf-8") for row in entries
+        json.dumps(dict(row), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+        for row in entries
     ]
     with exclusive_lock(_path()):
-        lines = _lines() + new_lines
-        valid = [index for index, line in enumerate(lines) if _valid(line) is not None]
-        dropped = set(valid[: max(0, len(valid) - MAX_ENTRIES)])
-        kept = [line for index, line in enumerate(lines) if index not in dropped]
-        write_bytes_atomic(b"\n".join(kept) + b"\n", _path())
+        write_bytes_atomic(_trim(_log_bytes(), new_lines), _path())
 
 
 def clear_history() -> tuple[int, int]:
@@ -199,10 +254,12 @@ def clear_history() -> tuple[int, int]:
     Refuses (UnreadableStateError) when the file exists but cannot be read, so it never
     reports an unseen history as empty.
     """
+    global _clean_log, _last_series
     with exclusive_lock(_path()):
-        lines = _lines()
+        lines = _lines(_log_bytes())
         valid = sum(_valid(line) is not None for line in lines)
         _path().unlink(missing_ok=True)
+        _clean_log = _last_series = None
     return valid, len(lines) - valid
 
 
@@ -436,13 +493,58 @@ def select(
     ]
 
 
-def series(rows: Sequence[Mapping[str, Any]], *, limit: int = DEFAULT_OBSERVATION_LIMIT) -> list:
+def _drop(group: Sequence[Mapping[str, Any]], minimum: float, basis: str) -> Optional[dict]:
+    """Compare exact stored amounts before rounding a display percentage."""
+    if len(group) < 2:
+        return None
+    latest = group[-1]
+    reference = (
+        group[-2] if basis == "previous" else min(group[:-1], key=lambda row: row["cheapest"])
+    )
+    before, after = (Decimal(str(item["cheapest"])) for item in (reference, latest))
+    if after >= before or (before - after) * 100 < before * Decimal(str(minimum)):
+        return None
+
+    def point(row: Mapping[str, Any]) -> dict:
+        return {
+            key: row.get(key)
+            for key in (
+                "id",
+                "observed_at",
+                "cheapest",
+                "cheapest_label",
+                "provider",
+                "fetch_backend",
+            )
+        }
+
+    return {
+        "basis": basis,
+        "reference": point(reference),
+        "current": point(latest),
+        "price_change": float(after - before),
+        "drop_percent": float((before - after) * 100 / before),
+    }
+
+
+def series(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    limit: int = DEFAULT_OBSERVATION_LIMIT,
+    min_drop_percent: Optional[float] = None,
+    drop_basis: str = "previous",
+) -> list:
     """Group by query and currency. Different currencies never share a series."""
     groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
     for row in sorted(rows, key=lambda row: row["observed_at"]):
         groups.setdefault((row["query_key"], row["currency"]), []).append(row)
     out = []
     for (key, currency), group in groups.items():
+        drop = None
+        if min_drop_percent is not None:
+            drop = _drop(group, min_drop_percent, drop_basis)
+            if drop is None:
+                continue
         shown = group[-limit:]
         out.append(
             {
@@ -456,6 +558,7 @@ def series(rows: Sequence[Mapping[str, Any]], *, limit: int = DEFAULT_OBSERVATIO
                 ],
                 "observations_omitted": len(group) - len(shown),
                 "trend": trend(group),
+                **({"drop": drop} if drop is not None else {}),
             }
         )
     return sorted(out, key=lambda item: item["trend"]["last_seen"]["observed_at"], reverse=True)
@@ -470,15 +573,50 @@ def price_history(
     location: Optional[str] = None,
     currency: Optional[str] = None,
     limit: int = DEFAULT_OBSERVATION_LIMIT,
+    min_drop_percent: Optional[float] = None,
+    drop_basis: str = "previous",
 ) -> dict:
     """Recorded observations and per-series facts. Local read; sends no request."""
     if kind not in (None, "flight", "hotel"):
         raise ValueError("kind must be flight or hotel")
     if limit < 1:
         raise ValueError("limit must be at least 1")
+    if min_drop_percent is not None and (
+        isinstance(min_drop_percent, bool)
+        or not isinstance(min_drop_percent, (int, float))
+        or not 0 <= min_drop_percent <= 100
+    ):
+        raise ValueError("min_drop_percent must be a number from 0 to 100")
+    if drop_basis not in ("previous", "prior_low"):
+        raise ValueError("drop_basis must be previous or prior_low")
+    if drop_basis != "previous" and min_drop_percent is None:
+        raise ValueError("drop_basis requires min_drop_percent")
+    global _last_series
     read_error: Optional[str] = None
+    enabled = recording_enabled()
+    key = None
     try:
-        stored = read_observations()
+        data = _log_bytes()
+        digest = hashlib.sha256(data).digest() if len(data) >= _SERIES_CACHE_BYTES else None
+        if digest is not None:
+            key = (
+                digest,
+                kind,
+                query_key,
+                route,
+                date,
+                location,
+                currency,
+                limit,
+                min_drop_percent,
+                drop_basis,
+                enabled,
+            )
+            cached = _last_series
+            if cached is not None and cached[0] == key:
+                return json.loads(cached[1])
+        stored = _decode_log(data, digest)
+        del data
     except UnreadableStateError as exc:
         stored, read_error = [], short_reason(exc)
     matched = select(
@@ -492,10 +630,14 @@ def price_history(
     )
     payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "recording_enabled": recording_enabled(),
+        "recording_enabled": enabled,
         "stored_entries": None if read_error is not None else len(stored),
-        "series": None if read_error is not None else series(matched, limit=limit),
+        "series": None
+        if read_error is not None
+        else series(matched, limit=limit, min_drop_percent=min_drop_percent, drop_basis=drop_basis),
     }
+    if min_drop_percent is not None:
+        payload["drop_filter"] = {"min_drop_percent": min_drop_percent, "basis": drop_basis}
     if read_error is not None:
         payload["read_error"] = read_error
         payload["note"] = (
@@ -509,4 +651,14 @@ def price_history(
             if not stored
             else "No recorded observation matches these filters; nothing is inferred."
         )
+    # Cache only a small, detached response. Full histories and read errors stay uncached.
+    if (
+        key is not None
+        and read_error is None
+        and matched
+        and sum(len(item["observations"]) for item in payload["series"]) <= 100
+    ):
+        encoded = json.dumps(payload, separators=(",", ":"))
+        if len(encoded) <= _SERIES_CACHE_BYTES:
+            _last_series = (key, encoded)
     return payload

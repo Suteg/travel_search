@@ -123,7 +123,9 @@ query: the cheapest owned fare for each day from N days before the requested dat
 through N days after, `delta` against the requested date's fare, and `cheapest: true`
 on the lowest priced day. A round trip moves the outbound and return dates by the
 same number of days, so the trip stays the same length. The prices come from the
-same public date calendar as `dates` and `flex`, fetched as one batch per query.
+same public date calendar as `dates` and `flex`. Within one public search, overlapping
+grids share fully parsed, priced days for identical queries. Each grid batches only
+the missing days. The requested day's price uses the eligible fares before `--top`.
 Multi-city queries omit the grid. A day with no price is not "no flights"; read
 `empty_reason` or `error`. The grid does not change `offers`. `0` turns it off.
 
@@ -375,6 +377,76 @@ one-ways. Over MCP it carries the result envelope: `ok` with any itinerary (`par
 if a fetch failed), the failure's status with `not_loaded` when none was found
 and a fetch failed or a cooldown ran, `no_results` / `filtered_out` when every
 pairing was rejected, and `provider_empty` only when every leg came back empty.
+
+## Planning across searches (MCP)
+
+### Search a finite set on a budget
+
+For example, pass this to `search_flights` to sample two routes over three
+days each. Use future dates.
+
+```json
+{"routes":["JFK-LHR:2027-03-01","JFK-CDG:2027-03-01"],"currency":"USD","query_budget":3,"adaptive_days":1,"incremental":true}
+```
+
+`query_budget` allocates 1–31 distinct public one-way route/date queries.
+Each slot can involve a retry under normal provider rules. After metro,
+nearby-airport and exclusion rules, `adaptive_days` expands each date by
+0–15 days either side, skipping past dates. Overlaps count once. Up to 1,024
+candidates are accepted. Omit both options to keep the ordinary search.
+Round trips, multi-city, detail and `nearby_days` cannot use this budget.
+
+When the budget is tight, the first wave covers distinct destinations,
+then remaining airport pairs. The second wave orders pairs by the lowest
+returned fare from each complete seed page. It tries a nearby date per
+pair before a second date on any pair. An unpriced or partially parsed
+seed supplies no price signal. Look at `coverage.scope.used` for allocated
+slots and `coverage.scope.unsearched_queries` for every candidate outside
+those slots. Read failures on the allocated rows as usual. A provider block
+or deadline stops further waves. An incomplete sample cannot establish the
+lowest price over the window.
+
+### Receive only changes
+
+On `search_flights` or `search_hotels`, pass `incremental: true` to get a
+full result with a process-local `result_id` on a cacheable success. Store it
+along with the body. Repeat the same arguments with `since_result` set to
+that ID. The normal five-minute replay policy still applies. An empty
+`patch` with `cached: true` means the same snapshot was reused. No provider
+refresh occurred.
+
+1. If `patch` is absent, use the whole response. A large change can be
+   cheaper to send in full. An error supplies no new baseline.
+2. Otherwise require `base_result_id` to match the local copy. Apply the
+   JSON Patch operations in order to that copy, then set `cached` and
+   `result_id` from the reply. Keep the reconstructed document for the next call.
+3. An unknown ID, a different search or a server restart requires a new
+   full baseline. Only the last 20 evidence slots in this process qualify.
+
+### Combine one-way quotes locally
+
+Call `search_flights` with `incremental: true` for each one-way leg or
+a batch of them. For a batch containing JFK–LHR followed by LHR–MAD,
+replace both placeholders with the returned ID and call `combine_flights`.
+
+```json
+{"legs":[{"result_id":"<id>","query_index":0},{"result_id":"<id>","query_index":1}],"min_connection_minutes":180,"max_connection_minutes":480,"top":5}
+```
+
+Pass 2–6 legs in travel order. `query_index` is zero-based and optional
+for a single-query result. Each query may contain up to 100 offers. The
+party, currency and connecting airport must match. Every flown segment
+needs a provable UTC interval. The connection bounds are inclusive, default
+to a 180-minute minimum and have no default maximum. The returned `top`
+(1–50, default 5) orders paths by the sum of the quoted fares. The counts
+cover only the returned offers, after evidence and duplicate checks.
+`eligible_combinations` precedes connection filtering and
+`feasible_combinations` counts paths that meet the timing bounds.
+
+Map each part's zero-based `offer_index` back to the corresponding query
+and check its `evidence_id`. These are unprotected separate tickets. The
+total excludes ranking buffers. Check the original offers with
+`validate_itinerary`, recheck each fare and confirm transfer requirements.
 
 ## Dates and flexible travel
 
@@ -672,6 +744,33 @@ call `viajante watch NAME` from your own cron job or agent, at a low frequency
 (a few times a day at most, never in a tight loop): Google rate-limits, and
 after a limit viajante pauses Google searches on the machine for minutes.
 
+### Price drops and historical quotes (MCP)
+
+`price_history` with `{"min_drop_percent":10,"drop_basis":"prior_low"}`
+returns series where the newest recorded price fell at least 10% below
+the earlier low. The default basis `previous` uses the immediately preceding
+observation. A threshold of 0 requires a strict decrease. The upper bound
+is 100. The calculation uses the full retained series before `limit`,
+requires two observations and compares only one query key in one currency.
+Read `drop.reference` and `drop.current` for the two observations, including
+their times and sources.
+
+To keep the current run's quotes across server restarts, pass
+`{"name":"jfk-lhr","remember_hours":6}` to `watch_price` for a saved watch.
+Use `get_travel_memory` without arguments to list active snapshots or with
+`{"name":"jfk-lhr"}` to read one. Each run needs its own opt-in (1–168
+hours from observation). A complete, freshly recorded run can save one
+snapshot per watch, up to 256 KiB. Check `remembered` and `expires_at`.
+A failed refresh can leave an earlier snapshot intact. Always check
+`observed_at`. Historical quotes never establish current availability.
+
+Snapshots live in the local watches file. Reads hide expired quotes
+immediately. The next write to that file prunes them. Replacing or removing
+a watch removes its snapshot. `viajante history --clear` clears the separate
+observation log. To delete both, also run `viajante watch NAME --remove`.
+Booking tokens, links, proxy credentials and process-local IDs stay out of
+the snapshot.
+
 ## Hidden-city (opt-in, Skiplagged)
 
 `viajante hidden-city JFK-LHR:2027-04-12` (add `--return DATE` for a round trip) searches Skiplagged only and is
@@ -800,6 +899,26 @@ See the exported names in [`viajante.__init__`](../src/viajante/__init__.py).
 
 ## MCP tool calls
 
+Check `get_runtime_info()` and the running server's `tools/list` before using new
+parameters. If `get_guide` accepts `topic`, start with `get_guide(topic="choose")`
+when the task is unclear. For the exact arguments, call
+`get_guide(topic="search_flights")` or pass any other tool name. Replace the
+`<...>` slots in `argument_template` or a variant with known inputs. Use JSON
+numbers for amounts, points and numeric IDs. `get_guide()` returns the full guide.
+
+| What the traveller needs | Start here |
+| --- | --- |
+| Offers on specific dates | `search_flights`. Add `nearby_days` to see a calendar while keeping those offers. |
+| Daily fares between two dates | `search_dates`. Use `search_flex` to shop the lowest priced day around a target date. |
+| Destinations from an origin | `search_explore`. For an ambiguous place name, resolve airports with `lookup_airports` first. |
+| A combined flight and stay total | `search_trip` already runs both searches. |
+| Separate tickets, explicitly requested | `search_split_tickets` shops new quotes. `combine_flights` uses existing one-way pools locally. |
+| A hotel or a specific room | `search_hotels` finds properties. With `selection_id`, use `get_hotel_details`. For direct rates by name and city or Skiplagged ID, use `search_hotel_rooms`. |
+| Stored prices | `price_history` reads changes. `get_travel_memory(name=...)` reads a historical quote. Only use `watch_price(name=...)` for a fresh search and recording. |
+
+When an input error includes `error.suggested_tool`, check its template against
+the request. The server has neither run the suggested tool nor removed any filters.
+
 Each tool result starts with a shared envelope: `status`, `completeness`,
 `empty_reason`, `retry_after`, `observed_at` (`lookup_airports` returns a plain
 list). Only `empty_reason: provider_empty` means the provider found nothing;
@@ -832,11 +951,20 @@ For flights and a hotel stay in one request:
 search_trip(routes=["JFK-LHR:2027-04-12:2027-04-19"], location="London", trip="rt")
 ```
 
-To re-check a finalist from an earlier `search_flights` result, pass its offer:
+For one returned flight, copy `offer.evidence.evidence_id` into the selector below.
+Use the first call for a local constraint check and the second for a fresh price.
 
 ```text
-recheck_offer(offer={...offer from search_flights...})
+validate_itinerary(legs=[{"evidence_id":"<id>"}], constraints={"max_stops":1})
+recheck_offer(offer={"evidence_id":"<id>"})
 ```
+
+A selector stands alone. The server resolves the complete offer and query in its
+recent evidence ledger. A restart or eviction expires the reference. If you have
+the original data, you can still pass a full `{status, query, offer}` row for each
+validation leg or the full offer for a recheck. A `result_id` refers to a whole
+search, while a hotel `selection_id` refers to one returned hotel. For direct
+Skiplagged room rates, pass the property's `provider_id` as `hotel_id`.
 
 These are tool-call examples, not Python library calls. The MCP server uses
 stdio by default (local Streamable HTTP is opt-in, see below) and runs one
@@ -893,7 +1021,7 @@ those signatures into the client schema.
 
 ### MCP client compatibility
 
-- **Annotations and titles.** All 22 tools carry a title and annotations
+- **Annotations and titles.** All 24 tools carry a title and annotations
   (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`),
   except `watch_price`, which writes (it saves the watch and records the
   observation): `readOnlyHint: false`, `idempotentHint: false`,

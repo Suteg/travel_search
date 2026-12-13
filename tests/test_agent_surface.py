@@ -90,7 +90,7 @@ class AgentSurfaceTests(unittest.TestCase):
             text=True,
         )
         tools = set(listed.stdout.split())
-        self.assertGreaterEqual(len(tools), 22)
+        self.assertGreaterEqual(len(tools), 24)
         for rel, text in _texts():
             unknown_cmds = sorted(set(COMMAND.findall(text)) - commands)
             self.assertEqual(unknown_cmds, [], rel)

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import threading
 import time
-from copy import deepcopy
+from contextvars import ContextVar
 from datetime import date
 from typing import Any, Mapping, Optional, Sequence
 
+from viajante.adaptive import budget_candidates
 from viajante.airports import lookup_airports, metro_members, parse_exclude_regions
 from viajante.carriers import parse_airline_codes, parse_alliances
+from viajante.combinations import combine
 from viajante.control import (
     SearchControl,
     active,
@@ -29,10 +32,14 @@ from viajante.dates import (
 from viajante.details import get_hotel_details
 from viajante.envelope import stamp_local, stamp_recheck, stamp_search, stamp_split
 from viajante.evidence import (
+    Snapshot,
     failure_codes,
     find_offer,
     owns_amounts,
     record,
+    record_snapshot,
+    referenced_flight,
+    search_snapshot,
     selected_reference,
     selection_records,
 )
@@ -72,6 +79,7 @@ from viajante.hotels import (
     validate_max_distance,
     validate_near,
 )
+from viajante.incremental import incremental_result
 from viajante.mcp_errors import SEARCH_IN_PROGRESS_MESSAGE, SearchInProgress
 from viajante.models import FlightCabin, HotelQuery
 from viajante.points import (
@@ -102,8 +110,9 @@ from viajante.validate import validate_itinerary
 _SEARCH_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
 CACHE_SECONDS = 300.0
-_CACHE: dict[tuple[str, str], tuple[float, dict, dict]] = {}
-_SELECTION_CONTEXT = threading.local()
+_CACHE: dict[tuple[str, str], tuple[float, Snapshot]] = {}
+# Only cacheable searches hand their snapshot to the wrapper. Watches bypass it.
+_PENDING: ContextVar[Optional[list[Snapshot]]] = ContextVar("pending_snapshot", default=None)
 
 
 _SPLIT_NOT_OFFER_KEYS = frozenset({"via", "exclude_airports", "include_airports"})
@@ -177,8 +186,11 @@ def _with_search_lock(fn):
 def _owned(payload: dict, report=None) -> dict:
     check_cancelled()
     selections = selection_records(payload, report)
-    record(payload, selections=selections, cancelled=check_cancelled)
-    _SELECTION_CONTEXT.records = selections
+    pending = _PENDING.get()
+    if pending is None:
+        record(payload, selections=selections, cancelled=check_cancelled)
+    else:
+        pending.append(Snapshot(payload, selections))
     return payload
 
 
@@ -192,31 +204,57 @@ def _cached(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         validate_deadline_seconds(kwargs.get("deadline_seconds"))
+        incremental = since = None
+        if fn.__name__ in ("search_flights_tool", "search_hotels_tool"):
+            incremental = kwargs.pop("incremental", False)
+            since = kwargs.pop("since_result", None)
+            if type(incremental) is not bool:
+                raise ValueError("incremental must be a boolean")
+            if since is not None and (not isinstance(since, str) or not since):
+                raise ValueError("since_result must be a result_id")
         keyed = sorted((k, v) for k, v in kwargs.items() if k != "deadline_seconds")
         key = (fn.__name__, repr((args, keyed)))
+        previous = None
+        digest = None
+        if incremental or since is not None:
+            digest = hashlib.sha256(key[1].encode()).digest()
+            if since is not None:
+                previous = search_snapshot(since, fn.__name__, digest)
         now = time.monotonic()
         with _CACHE_LOCK:
             hit = _CACHE.get(key)
         if hit is not None and now - hit[0] < CACHE_SECONDS:
             check_cancelled()
-            result = {**deepcopy(hit[1]), "cached": True}
-            record(result, selections=hit[2], cancelled=check_cancelled)
+            if digest is not None and hit[1].get("status") == "ok":
+                hit[1].search_key = (fn.__name__, digest)
+                result = incremental_result(hit[1], previous, cached=True)
+            else:
+                result = hit[1].replay()
+            record_snapshot(hit[1], cancelled=check_cancelled)
             return result
-        _SELECTION_CONTEXT.records = {}
+        pending: list[Snapshot] = []
+        token = _PENDING.set(pending)
         control = current_control() or SearchControl()
-        with active(control):
-            result = fn(*args, **kwargs)
-            check_cancelled()
-        selections = getattr(_SELECTION_CONTEXT, "records", {})
-        _SELECTION_CONTEXT.records = {}
-        if not control.cut and not failure_codes(result):
-            stored = deepcopy(result)
+        try:
+            with active(control):
+                result = fn(*args, **kwargs)
+                cacheable = not control.cut and not failure_codes(result)
+                if digest is not None and cacheable and pending and result.get("status") == "ok":
+                    pending[-1].search_key = (fn.__name__, digest)
+                    result = incremental_result(pending[-1], previous, cached=False, fresh=result)
+                check_cancelled()
+                for entry in pending:
+                    record_snapshot(entry, cancelled=check_cancelled)
+        finally:
+            _PENDING.reset(token)
+        if cacheable:
+            stored = pending[-1] if pending else Snapshot(result)
             with _CACHE_LOCK:
-                for stale in [k for k, (at, _, _) in _CACHE.items() if now - at >= CACHE_SECONDS]:
+                for stale in [k for k, (at, _) in _CACHE.items() if now - at >= CACHE_SECONDS]:
                     del _CACHE[stale]
                 if len(_CACHE) >= 20:
                     del _CACHE[next(iter(_CACHE))]
-                _CACHE[key] = (now, stored, selections)
+                _CACHE[key] = (now, stored)
         return result
 
     return wrapper
@@ -273,6 +311,10 @@ def search_flights_tool(
     proxy: Optional[str] = None,
     deadline_seconds: Optional[float] = None,
     include_price_history: bool = False,
+    query_budget: Optional[int] = None,
+    adaptive_days: int = 0,
+    incremental: bool = False,
+    since_result: Optional[str] = None,
 ) -> Mapping[str, object]:
     plan = parse_flight_plan(
         routes,
@@ -321,7 +363,7 @@ def search_flights_tool(
         nearby_days=nearby_days,
         **search,
     )
-    prepare_flight_search(
+    prepared = prepare_flight_search(
         trips,
         filters=filters,
         exclude_airports=excluded,
@@ -334,7 +376,10 @@ def search_flights_tool(
         hide_separate_tickets=hide_separate_tickets,
         **carriers,
     )
-    warning = metro_fanout_warning(trips, exclude_airports=excluded)
+    budget_candidates(prepared.trips or trips, query_budget, adaptive_days, fetch, nearby_days)
+    warning = (
+        metro_fanout_warning(trips, exclude_airports=excluded) if query_budget is None else None
+    )
 
     def execute():
         report = search_flights(
@@ -348,6 +393,8 @@ def search_flights_tool(
             proxy=proxy,
             deadline_seconds=deadline_seconds,
             include_price_history=include_price_history,
+            query_budget=query_budget,
+            adaptive_days=adaptive_days,
             less_emissions=less_emissions,
             hide_separate_tickets=hide_separate_tickets,
             exclude_basic_economy=exclude_basic_economy,
@@ -848,6 +895,8 @@ def search_hotels_tool(
     near: Optional[Mapping[str, float]] = None,
     max_distance_km: Optional[float] = None,
     deadline_seconds: Optional[float] = None,
+    incremental: bool = False,
+    since_result: Optional[str] = None,
 ) -> Mapping[str, object]:
     if source == "google" and min_rating is not None and min_rating > 5:
         raise ValueError("min_rating must be at most 5 with source google")
@@ -1133,13 +1182,36 @@ def split_stay_costs_tool(
     )
 
 
+def combine_flights_tool(
+    legs: Sequence[Mapping[str, object]],
+    *,
+    min_connection_minutes: int = 180,
+    max_connection_minutes: Optional[int] = None,
+    top: int = 5,
+) -> Mapping[str, object]:
+    payload, partial = combine(legs, min_connection_minutes, max_connection_minutes, top)
+    stamp_local(payload, partial=partial)
+    if payload["itineraries"]:
+        record(payload, cancelled=check_cancelled)
+    return payload
+
+
 def validate_itinerary_tool(
     legs: Sequence[Mapping[str, object]],
     constraints: Mapping[str, object],
     *,
     currency: Optional[str] = None,
 ) -> Mapping[str, object]:
-    payload = dict(validate_itinerary(legs, constraints, currency=currency).to_dict())
+    selected: list[Mapping[str, object]] = []
+    for index, leg in enumerate(legs):
+        if "evidence_id" in leg:
+            offer = referenced_flight(leg, field=f"legs[{index}]")
+            selected.append({"status": "ok", "query": offer["evidence"]["query"], "offer": offer})
+        else:
+            selected.append(leg)
+    payload = dict(validate_itinerary(selected, constraints, currency=currency).to_dict())
+    # Echo the supplied selectors, not a second copy of every resolved flight.
+    payload["legs"] = [dict(leg) for leg in legs]
     return stamp_local(payload, partial=payload.get("feasible") is None)
 
 
@@ -1159,6 +1231,10 @@ def recheck_offer_tool(
     allow_substitute: bool = False,
 ) -> Mapping[str, object]:
     """One fresh search, never the replay cache, under the one-search process lock."""
+    if "evidence_id" in offer:
+        if query is not None:
+            raise ValueError("omit query when using an evidence_id reference")
+        offer = referenced_flight(offer, field="offer")
     result = _with_search_lock(
         lambda: recheck_offer(
             offer,

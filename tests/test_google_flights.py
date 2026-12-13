@@ -2212,6 +2212,29 @@ if __name__ == "__main__":
 class LooksBlockedMemoTests(unittest.TestCase):
     """One response is checked once; a different page or URL is checked again."""
 
+    def test_large_pages_check_whole_markers_without_folding_the_entire_body(self):
+        padding = "✈" * 80000
+        for phrase in (
+            "OUR SYSTEMS HAVE DETECTED UNUSUAL TRAFFIC",
+            "Unusual Traﬃc from your computer network",
+            "our ſystems have detected unusual traffic",
+            "unusual traffic",
+            "traffic from your computer network",
+            "",
+        ):
+            with self.subTest(phrase=phrase):
+                body = padding + phrase + padding
+                expected = any(m in body.casefold() for m in google_flights.BLOCK_BODY_MARKERS)
+                response = google_flights.SweepHttpResponse(200, body)
+                with patch.object(
+                    google_flights, "_looks_blocked", wraps=google_flights._looks_blocked
+                ) as scan:
+                    self.assertEqual(response.blocked, expected)
+                    self.assertEqual(response.blocked, expected)
+                    self.assertEqual(scan.call_count, 1)
+                memo = getattr(google_flights._BLOCKED_MEMO, "entry", None)
+                self.assertTrue(memo is None or memo[0] is not body)
+
     def test_the_same_page_and_url_are_checked_once(self) -> None:
         page = "".join(["<html>", "results", "</html>"])
         same_text = "".join(["<html>", "results", "</html>"])

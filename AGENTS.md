@@ -58,7 +58,11 @@ CLI output, and the landing page; if a screen needs them to make sense, fix the 
 - `viajante feedback` (a prefilled GitHub issue link; no network call): `src/viajante/feedback.py`
 - Stdio / local HTTP MCP tools: `src/viajante/mcp_server.py` (descriptions, client-type overrides), `src/viajante/mcp_handlers.py` (parameters and defaults; the client schema is derived from these signatures)
 - MCP Apps results view for `search_flights` and `search_hotels` (`ui://viajante/results.html`): `src/viajante/app.html`; its wiring is in `mcp_server.py`
+- MCP incremental replies and ledger-backed flight combinations: `src/viajante/incremental.py`, `src/viajante/combinations.py`
+- Public one-way query budgets: `src/viajante/adaptive.py`
+- Historical watch snapshots: `src/viajante/travel_memory.py`
 - MCP result envelope: `src/viajante/envelope.py`
+- MCP task index, templates and tool suggestions: `src/viajante/mcp_catalog.py`. Input hints and nested schemas: `src/viajante/mcp_schema.py`.
 - MCP input-error JSON body: `src/viajante/mcp_errors.py`
 - MCP server instructions and the `viajante://guide` text: `src/viajante/mcp_guide.py`
 - Low-cost carrier list (partial): `src/viajante/flight_offers.py` (`LOW_COST_NAMES`)
@@ -105,7 +109,7 @@ CLI output, and the landing page; if a screen needs them to make sense, fix the 
   `search_split_tickets`, `search_hidden_city`, `compare_awards`,
   `lookup_transfers`, `validate_itinerary`, `recheck_offer`, `plan_stay_blocks`,
   `split_stay_costs`, `verify_answer`, `price_history`, `watch_price`,
-  `get_runtime_info`, `get_guide`. Signatures: `src/viajante/mcp_handlers.py` (derived into the client schema by `mcp_server.py`).
+  `combine_flights`, `get_travel_memory`, `get_runtime_info`, `get_guide`. Signatures: `src/viajante/mcp_handlers.py` (derived into the client schema by `mcp_server.py`).
 - Library: `get_flights` (a route spec or trip objects; turning prose into a
   route is the caller's job), the `search_*` functions, `get_hotel_details`, and
   `validate_itinerary`.
@@ -327,6 +331,26 @@ CLI output, and the landing page; if a screen needs them to make sense, fix the 
 - A currency different from the offer's own is refused, never converted.
 
 ## MCP control
+
+- Keep one primary task per tool. `get_guide()` returns the full resource.
+  Topic `choose` lists tasks and a tool name returns its call templates.
+  A wrong-tool hint must never run another tool or drop a field.
+- `validate_itinerary` legs and `recheck_offer` accept a sole `evidence_id` in
+  place of a full flight selection. Resolve it from this process's evidence
+  ledger only. Reject stale or mixed references before provider work.
+- `watch_price()` lists watches locally. A named run shops and records prices.
+  `get_travel_memory(name)` only reads the stored historical quote.
+
+- `incremental` and `since_result` are opt-in. Match the exact search in the process
+  ledger before sending a patch. Always retain full evidence in the ledger.
+- `query_budget` limits logical one-way public queries. Unsearched candidates
+  remain `not_loaded`. A deadline or block stops follow-up waves.
+- `combine_flights` and `get_travel_memory` are local. Combinations use proven
+  times and fares from one-way ledger offers only. Connections are unprotected.
+  Only a named `watch_price` run with `remember_hours` may persist a historical
+  snapshot. Never treat it as current search evidence.
+- `price_history` drop comparisons require two observations of the same query
+  and currency. Apply the display limit after comparison.
 
 - One search runs per process. A second search fails at once with
   `search_in_progress`. That is not an MCP `-32001` timeout.

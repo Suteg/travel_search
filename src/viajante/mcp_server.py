@@ -41,6 +41,7 @@ from viajante.envelope import (
     EnvelopeShapeError,
     stamp_local,
 )
+from viajante.mcp_catalog import USES, focused_help, matching_alternative
 from viajante.mcp_errors import (
     SEARCH_IN_PROGRESS_MESSAGE,
     SearchInProgress,
@@ -51,6 +52,7 @@ from viajante.mcp_errors import (
 )
 from viajante.mcp_guide import GUIDE, INSTRUCTIONS
 from viajante.mcp_handlers import (
+    combine_flights_tool,
     compare_awards_tool,
     get_hotel_details_tool,
     lookup_airports_tool,
@@ -70,11 +72,12 @@ from viajante.mcp_handlers import (
     validate_itinerary_tool,
     verify_answer_tool,
 )
+from viajante.mcp_schema import describe_input, filter_help
 from viajante.models import EmptyReason
 from viajante.orchestration import classify_failure as classify_provider_failure
 from viajante.runtime import get_runtime_info as runtime_info
 from viajante.runtime import package_version
-from viajante.watch import price_history_tool, watch_price_tool
+from viajante.watch import get_travel_memory_tool, price_history_tool, watch_price_tool
 
 _T = TypeVar("_T")
 _SEARCH_BUSY = threading.Lock()
@@ -83,10 +86,6 @@ _CANCEL_GRACE_SECONDS = 1.0
 _PROGRESS_INTERVAL_SECONDS = 0.25
 _INDEXED_PROGRESS = re.compile(r"^\s*\[(\d+)/(\d+)\]")
 DEADLINE_ENV = "VIAJANTE_MCP_DEADLINE_SECONDS"
-_DEADLINE_DOC = """
-        deadline_seconds stops starting queries after that many seconds; unfinished
-        queries are error code deadline (not loaded, not empty). See get_guide."""
-
 _HELP = INSTRUCTIONS
 # The catalog and the guide are fixed for a running server, and no result depends on who
 # asks, so a client may keep them an hour and share them. Tool results are not cacheable
@@ -111,7 +110,7 @@ Tools: search_flights, get_hotel_details, search_dates, search_flex, search_expl
 search_hotels, search_hotel_rooms, search_trip, search_split_tickets, lookup_airports,
 search_hidden_city, compare_awards, lookup_transfers, validate_itinerary, recheck_offer,
 plan_stay_blocks, split_stay_costs, verify_answer, price_history, watch_price,
-get_runtime_info, get_guide.
+get_runtime_info, combine_flights, get_travel_memory, get_guide.
 
 Server instructions (the full guide is the viajante://guide resource):
 
@@ -347,7 +346,7 @@ async def run_mcp_tool(fn: Callable[..., _T], /, *args: object, **kwargs: object
 
 
 async def run_lookup_tool(fn: Callable[..., _T], /, *args: object, **kwargs: object) -> _T:
-    """Airport lookup stays off the search worker so it can run during a search."""
+    """Local operations stay off the search worker and can run during a search."""
     loop = asyncio.get_running_loop()
     try:
         return await loop.run_in_executor(None, partial(fn, *args, **kwargs))
@@ -414,7 +413,9 @@ def _error_result(text: str) -> Any:
 def _compact_blocks(result: Any) -> Any:
     """Re-serialize JSON text blocks without indentation. Keys and values are untouched."""
     if hasattr(result, "structured_content") and hasattr(result, "content"):
-        # MCP 2 returns a CallToolResult; the text blocks are what travels.
+        # Envelope tools build the text block and structuredContent together.
+        if result.structured_content is not None:
+            return result
         return result.model_copy(update={"content": _compact_blocks(list(result.content))})
     if isinstance(result, list):
         return [
@@ -429,7 +430,7 @@ def _compact_blocks(result: Any) -> Any:
 def _wire_type(hint: Any) -> Any:
     """The client-visible type of a handler annotation (what tools/list shows).
 
-    Literal choices are plain strings; Sequence and Mapping are JSON arrays and objects.
+    Literal choices are exposed by describe_input. Keep domain validation in handlers.
     """
     origin = get_origin(hint)
     args = get_args(hint)
@@ -493,8 +494,9 @@ def _app_html() -> str:
 def build_server():
     global _ROOM_RATES, _ENV_DEADLINE, _DeadlineSeconds
     from mcp.server.mcpserver import MCPServer
-    from mcp.types import ToolAnnotations
-    from pydantic import BaseModel, BeforeValidator, ConfigDict, StrictFloat, StrictInt
+    from mcp.types import CallToolResult, TextContent, ToolAnnotations
+    from pydantic import BaseModel, BeforeValidator, ConfigDict, StrictBool, StrictFloat, StrictInt
+    from pydantic_core import to_json
 
     _ENV_DEADLINE = env_deadline_seconds()
     _DeadlineSeconds = Optional[Union[StrictInt, StrictFloat]]
@@ -517,12 +519,23 @@ def build_server():
     class GuideEnvelope(ToolEnvelope):
         guide: str
 
+    declared_fields: dict[str, frozenset[str]] = {}
+    descriptions: dict[str, str] = {}
+
+    def _compact_result(data: dict):
+        # The SDK still validates structuredContent against the declared
+        # output model. Skip its pretty-print/parse/compact round trip.
+        return CallToolResult(
+            content=[TextContent(type="text", text=to_json(data).decode())],
+            structured_content=data,
+        )
+
     class ViajanteServer(MCPServer):
         async def list_tools(self):
             return [
                 tool.model_copy(
                     update={
-                        "input_schema": _unlabelled(tool.input_schema),
+                        "input_schema": describe_input(tool.name, _unlabelled(tool.input_schema)),
                         "output_schema": _unlabelled(tool.output_schema),
                     }
                 )
@@ -544,18 +557,13 @@ def build_server():
             # The SDK rejects missing or mistyped arguments before any handler runs, with
             # pydantic text. Give those the same JSON body as a handler's ValueError.
             # An argument the tool does not declare is a misspelled filter, never ignored.
-            declared = next(
-                (
-                    t.input_schema.get("properties", {})
-                    for t in await self.list_tools()
-                    if t.name == name
-                ),
-                None,
-            )
-            unknown = sorted(set(arguments or {}) - set(declared)) if declared is not None else []
+            declared = declared_fields.get(name)
+            unknown = sorted(set(arguments or {}) - declared) if declared is not None else []
             if unknown:
+                alternative = matching_alternative(name, set(arguments), declared_fields)
                 raise ValueError(
-                    _TOOL_ERROR_PREFIX.format(name=name) + unknown_arguments_body(unknown, declared)
+                    _TOOL_ERROR_PREFIX.format(name=name)
+                    + unknown_arguments_body(unknown, declared, alternative=alternative)
                 )
             return await super().call_tool(name, arguments, context)
 
@@ -577,11 +585,19 @@ def build_server():
     )
 
     # Client-visible types that differ from the handler's annotation. tools/list pins these:
-    # the deadline and room_rates validators are strict, and the balances list has no item type.
+    # deadline and room_rates keep strict validation. Balance items are described on the
+    # wire by describe_input and checked by the handler.
     overrides: dict[str, object] = {
         "deadline_seconds": _DeadlineSeconds,
         "room_rates": _ROOM_RATES,
         "balances": Optional[list],
+        "incremental": StrictBool,
+        "query_budget": Optional[StrictInt],
+        "adaptive_days": StrictInt,
+        "remember_hours": Optional[StrictInt],
+        "min_drop_percent": Optional[StrictFloat],
+        "min_connection_minutes": StrictInt,
+        "max_connection_minutes": Optional[StrictInt],
     }
 
     def tool(
@@ -617,7 +633,7 @@ def build_server():
                 fn = stub
             else:
                 # The handler owns the parameters (names, defaults, requiredness, types);
-                # the stub owns only the client's description (its docstring).
+                # the stub adds usage details after the primary task from the catalogue.
                 hints = get_type_hints(handler)
                 client = inspect.Signature(
                     [
@@ -641,17 +657,21 @@ def build_server():
                         result = await run_mcp_tool(handler, **kwargs)
                     else:
                         result = await run_lookup_tool(handler, **kwargs)
-                    return dict(result) if envelope else result
+                    if not envelope:
+                        return result
+                    return _compact_result(dict(result))
 
                 fn.__name__ = stub.__name__
-                fn.__doc__ = stub.__doc__
                 fn.__signature__ = client
-                if "deadline_seconds" in client.parameters:
-                    fn.__doc__ = (fn.__doc__ or "").rstrip() + "\n" + _DEADLINE_DOC + "\n        "
+            # Keep the choice index, focused help and tools/list in agreement.
+            description = USES[stub.__name__].intent + " " + " ".join((stub.__doc__ or "").split())
+            descriptions[stub.__name__] = fn.__doc__ = description
             if envelope:
                 # `from __future__ import annotations` makes the return a string that cannot
                 # see the class above; FastMCP only builds an outputSchema from a real annotation.
                 fn.__annotations__["return"] = returns
+            # Share the signature used by the SDK. No catalogue rebuild per tool call.
+            declared_fields[fn.__name__] = frozenset(inspect.signature(fn).parameters)
             return register(fn)
 
         return decorate
@@ -681,38 +701,16 @@ def build_server():
 
     @tool("Runtime info", network=False)
     def get_runtime_info() -> dict:
-        """Offline executing package, Python and hotel schema versions.
-
-        Check before searches; an npm MCP does not upgrade a separate uv tool
-        installation. May run during a search. No network or personal paths.
-        """
-        return stamp_local(dict(runtime_info()))
+        """Local. Check before relying on new parameters."""
+        return _compact_result(stamp_local(dict(runtime_info())))
 
     @tool("Search flights", search_flights_tool, network=True, ui_resource=APP_URI)
     def search_flights():
-        """Google Flights search for named routes and dates. Each routes entry is
-        ORIGIN-DEST:YYYY-MM-DD. A round trip is trip rt with one ORIGIN-DEST:OUT:BACK entry
-        (without trip rt that entry is two one-ways). Use search_dates for the cheapest week
-        and search_flex for +/-N days. fetch=detail needs the browser extra and Chromium.
-        Currency is currency, or inferred from a named origin's owned country; if unproven,
-        ask. Viajante does not convert. Do not invent a bag fee. Cabin bags are carry_on (a
-        total for the whole party); checked bags is refused. max_stops is 0, 1 or 2.
-        Metro codes (LON, NYC) expand on one-way and rt routes and the result names how many
-        Google requests that is. One-way searches send clock bounds, max_duration,
-        max_layover, price_cap, less_emissions and hide_separate_tickets to the page, and check
-        each one locally. exclude_basic_economy is refused. nearby_days (default 0, off)
-        adds a ±N cheapest-fare grid on that search; round trips shift both dates and
-        keep the trip length. The grid reuses the date calendar and does not change offers.
-        A successful query carries
-        price_insight when the page states a level (low, typical, or high) that matches
-        its heading. That level is Google's label for the current price against its
-        typical range, not a forecast. include_price_history adds the page's own price
-        history and is off by default. A successful query may carry
-        recommendation:
-        evidence, not a verdict. Check relaxed_requirements before calling it a match. After a
-        named hub or leisure trunk, search_hidden_city may run once with the same route and
-        date, never when bags were named. Rules and wording: get_guide.
-        """
+        """Use trip=rt for a packaged return. Without it, OUT:BACK means two one-ways.
+        nearby_days adds a calendar while keeping the requested day's offers. For flexible
+        dates with offers use search_flex. query_budget samples public one-ways only. Check
+        coverage.scope.unsearched_queries and recommendation.relaxed_requirements.
+        Use incremental=true for result_id. Use offer.evidence.evidence_id for one offer."""
 
     @tool(
         "Hotel finalist details",
@@ -721,233 +719,143 @@ def build_server():
         search=lambda kwargs: kwargs["room_rates"],
     )
     def get_hotel_details():
-        """Read a hotel offer this process returned. room_rates must be a boolean.
-
-        False returns the stored quote, does not search, and may run during another
-        search. True asks Skiplagged for a separate USD room quote and takes the
-        one-search lock. That quote is not the original stay when the city matches
-        more than one place, the returned coordinates do not match the hotel, or
-        the provider echoes different adults, rooms, or dates (occupancy_mismatch,
-        dates_mismatch, property_mismatch). A missing echo is echo unknown.
-        When the provider does not echo adults, rooms, and dates, a returned
-        quote is partial. A read does not evict stored searches. Unknown or
-        evicted ids send nothing.
-        """
+        """Use offer.selection_id from search_hotels. Default reads the saved quote locally.
+        room_rates=true adds a separate Skiplagged USD quote and checks property, dates and
+        occupancy. Missing echoes stay unknown. Without selection_id use search_hotel_rooms."""
 
     @tool("Cheapest-dates calendar", search_dates_tool, network=True)
     def search_dates():
-        """Cheapest-per-day calendar for one named route, up to 31 days. route is ORIGIN-DEST;
-        start and end are ISO dates. Use search_flex for +/-N around one date. This calendar
-        is HTTP only and has no fetch mode. If status is blocked, or any day failed because
-        Google paused the request, stop: do not switch to a browser or follow with search_flex
-        or search_flights. A city code such as LON is not a calendar origin; name one airport.
-        Cabin bags are carry_on, not bags. Currency and country as in search_flights.
-        Viajante does not convert.
-        """
+        """One airport pair, inclusive start and end, up to 31 days. Use search_flex
+        to also shop the best priced day around one date. Stop on a provider block."""
 
     @tool("Flexible-date flight search", search_flex_tool, network=True)
     def search_flex():
-        """Flex window of +/-N days around one date, then one shopping search on the cheapest
-        day. route is ORIGIN-DEST; around is an ISO date. Use search_dates for a cheapest-week
-        calendar; do not brute-force a date matrix. Currency and country as in search_flights.
-        A markup_drift day is not no_results: do not invent a cheapest week.
-        If a day is blocked or Google paused the request, stop; do not follow with more searches.
-        A named-date search_flights is allowed. Cabin bags are carry_on, not bags.
-        """
+        """One airport pair. Returns a calendar and a shopping result. Use search_dates
+        for an explicit interval or search_flights with nearby_days to keep the target day.
+        Stop on a provider block."""
 
     @tool("Explore destinations", search_explore_tool, network=True)
     def search_explore():
-        """Destinations from one origin, then a priced shortlist. Give start (ISO date) or month,
-        not both. Needs the browser extra; one adult in economy only. Currency and country as
-        in search_flights. Viajante does not convert. A metro origin (MIL, NYC, and the
-        rest of the owned table) runs one explore per member airport, sequentially, and
-        merges destinations: the cheapest fare is kept and origin_airport names which
-        airport it came from. A rate limit stops the remaining airports. top above 30 is
-        clamped to 30 and named in warnings. A destination without a price is not_loaded,
-        not a usable row. A month window still shops one date; an empty shop that day
-        is not_loaded for that shopped_date, not no_results and not provider_empty
-        for the month.
-        """
+        """Give start or month. Requires Chromium, one adult in economy.
+        A metro expands sequentially. Even a month shops only its start date.
+        An unpriced destination is not_loaded. For named destinations use search_flights."""
 
     @tool("Search hotels", search_hotels_tool, network=True, ui_resource=APP_URI)
     def search_hotels():
-        """Hotel search. Quotes are total-stay prices, not per person. Currency is required (no
-        origin airport), except source skiplagged, whose quotes are USD. Quotes come back in
-        the requested currency as the provider returned them. Viajante does not convert and
-        never invents ISO 4217. location is one named place: ask when it is a typo, a region,
-        or several candidate towns. The request carries adults and rooms only; do not state a
-        room split. Google offers are in price order, not advice: weigh location, latitude and
-        longitude, and review_count yourself. stays batches up to 8
-        location/check_in/check_out objects in one call. property_matrix lists each property's
-        total per stay, null where it was not returned (not proof of unavailability), sorted
-        by name. near is a point you name, {lat, lng}; max_distance_km needs it.
-        entire_home=true asks for a house or villa; those offers carry sleeps, bedrooms and
-        beds. lodging_evidence_conflict marks contradictory room or unit labels. Full rules:
-        get_guide.
-        """
+        """Pass location, check_in and check_out together or use stays.
+        Currency required except Skiplagged (USD). Free cancellation defaults on.
+        A null property_matrix cell is unknown. Use offer.selection_id for get_hotel_details."""
 
     @tool("Hotel room rates", search_hotel_rooms_tool, network=True)
     def search_hotel_rooms():
-        """Room rates for one Skiplagged hotel, for 1-3 finalists. Name it by hotel_id (the
-        provider_id of a skiplagged search_hotels offer) or by hotel_name plus city. A name
-        must match exactly (case, accents and punctuation ignored); no match or several
-        matches is no_results, never a guess. city is City or City, qualifier: an ISO
-        country (UK is GB) or an English country or region (Paris, FR; Paris, France;
-        Paris, Texas). Use the name form for a Google finalist: a
-        Google hostel price can be a dorm bed, and these rates say what the room is. Rates are
-        USD, not converted, in provider order. total_price is the whole stay for the party and
-        rooms searched. occupancy_limit is per room type and is not proof that a party fits
-        across rooms. Skiplagged only: do not mix these rows with Google or Booking prices.
-        """
+        """Skiplagged USD only. Give hotel_id from provider_id or hotel_name plus
+        city (Paris, FR or Paris, Texas, UK is GB). With a selection_id use get_hotel_details
+        with room_rates=true instead. Capacity per room cannot prove a group fits."""
 
     @tool("Search flights and hotel", search_trip_tool, network=True)
     def search_trip():
-        """Flights then one hotel stay, under one lock. Currency follows the flight origin or an
-        explicit code; if unproven, ask. Viajante does not convert. The same currency goes to
-        the hotel. Stay dates default to the flights' window. Unnamed baggage_buffer is 0. A
-        positive carry_on is verified on the page; named bags are refused. Flight queries
-        carry the same recommendation block as search_flights. trip_total is omitted if either
-        side missed.
-        """
+        """One currency, adults only. Give check_in and check_out unless routes
+        span two dates. trip_total requires prices on both sides and overlapping dates.
+        This already runs both searches."""
 
     @tool("Split-ticket itineraries", search_split_tickets_tool, network=True)
     def search_split_tickets():
-        """Opt-in separately ticketed itineraries built from real one-way quotes. route is
-        ORIGIN-DEST:DATE (one-way: self-transfer via a hub) or, with trip="rt",
-        ORIGIN-DEST:OUT:BACK (cheapest outbound plus cheapest return one-way). It runs the
-        packaged search first (packaged_report), then up to max_hubs hubs (default 3, at most
-        5): 2 queries per hub, 3 with allow_overnight. via lists up to 5 connection airports;
-        unnamed, hubs are the packaged layover airports. It stops at a recorded rate limit: do
-        not retry. Currency as in search_flights. Every itinerary says split_ticket true and
-        connection_protected false. A missed connection between tickets is not rebooked, and
-        bags may need re-checking. Each ticket is confirmed on its own google_flights_url.
-        Clock, duration, layover, via, overnight, and airport filters apply to the itinerary:
-        via and exclude_via name hubs. min_connection_hours (default 3) is a planning default,
-        not provider evidence. total is null unless every part shares one currency. Not for
-        multi-city. Full rules: get_guide.
-        """
+        """Opt-in. Includes a packaged search, then hub transfers or two
+        one-ways for trip=rt. Tickets are unprotected. Never assume a transfer or bags
+        are covered. For existing result_id pools use combine_flights."""
 
     @tool("Look up airports", lookup_airports_tool, network=False, envelope=False)
     def lookup_airports():
-        """Offline. query is a city name or an IATA code (JFK, LHR, NRT, GRU, SIN).
-        A three-letter code returns that airport, or every airport in a metro code.
-        limit caps the rows (default 20). The result is a list, not the search envelope.
-        It may run while a search is in progress.
-        """
+        """Offline. query accepts a city, metro or airport (JFK, LHR, NRT, GRU, SIN).
+        Returns a bare list. Ask when multiple airports fit."""
 
     @tool("Search hidden-city fares", search_hidden_city_tool, network=True)
     def search_hidden_city():
-        """Skiplagged search for a named route. Opt-in; never mixed with Google Flights. Run it
-        once after search_flights on a named common route and date. Skip it for named bags,
-        explore, dates, flex, multi-city and unproven destinations. Hidden-city tickets can
-        violate airline contracts. Lead with hidden_city true rows and confirm on booking_url;
-        Viajante does not book. currency is an optional keep of the card currency: Skiplagged
-        cards are USD, so omit it or pass USD. A keep that matches no card is
-        currency_mismatch. Nothing is converted.
-        """
+        """Skiplagged USD only. At most once after search_flights on the same
+        route and date. Skip for named bags. Keep separate from Google results.
+        Null hidden_city is unknown. Airline contracts may prohibit this."""
 
     @tool("Compare award to cash", compare_awards_tool, network=False)
     def compare_awards():
-        """Compare a named award offer to cash locally. Does not invent seats.
-
-        offer must include origin, destination, departure_date, program, points,
-        and evidence. confirmed evidence needs a named source. Unnamed cash_price
-        omits cpp_cents. Do not treat estimated or user_supplied as live inventory.
-        """
+        """Local arithmetic. Pass the quoted offer and cash_price in one currency.
+        Confirmed evidence requires source. This also calculates transfer paths.
+        Estimated or supplied points never prove live seats."""
 
     @tool("Look up point transfers", lookup_transfers_tool, network=False)
     def lookup_transfers():
-        """Local card-to-program transfer table. Not live award availability."""
+        """Local table only. If comparing a quoted award to cash, compare_awards
+        already returns transfer paths."""
+
+    @tool("Combine one-way flights", combine_flights_tool, network=False)
+    def combine_flights():
+        """Use search_flights with incremental=true, then pass 2–6 result_id references in order.
+        Same airport, party and currency required. Times are checked in UTC. For new quotes
+        use search_split_tickets. Validate selected parts by evidence_id."""
 
     @tool("Validate itinerary", validate_itinerary_tool, network=False)
     def validate_itinerary():
-        """Validate selected v2 flight offers locally, without fetching. Pass legs in travel
-        order, each with its exact query and one selected offer. The result is tri-state:
-        unknown evidence never becomes pass. arrival_deadline is an ISO date and time: an
-        explicit offset is compared in UTC, a naive time is local at the arrival airport.
-        chronological checks owned segment instants. min_stay_days and max_stay_days use owned
-        journey dates.
-        """
+        """Pass legs in order, each {evidence_id} from a returned flight or
+        {status:"ok",query,offer}. Unknown never passes. arrival_deadline uses UTC
+        for explicit offsets, arrival-local time otherwise. Use recheck_offer for live prices."""
 
     @tool("Re-check offer", recheck_offer_tool, network=True)
     def recheck_offer():
-        """Re-check an earlier flight offer with one fresh Google Flights search (never the
-        replay cache). offer is a prior search_flights offer, or a {query, offer} row, or
-        enough of one: price plus every segment's flight_number, origin, destination and
-        departure clock. query defaults to the offer's evidence query and is replayed (cabin,
-        stops, bags, airline filters). A price_cap is not sent; a break is reported in
-        filter_violations. Read the outcome: check_failed means the check did not run, never
-        that the offer is gone. Confirm the price on the provider's page; this is not a
-        booking guarantee. Full rules: get_guide.
-        """
+        """Pass offer={evidence_id} from this process, or the prior offer with
+        segment identities and its query. Skips replay. check_failed leaves availability
+        unknown. Use validate_itinerary for offline checks."""
 
     @tool("Plan stay blocks", plan_stay_blocks_tool, network=False)
     def plan_stay_blocks():
-        """Local: group consecutive nights with the same people into blocks.
-
-        roster maps each night (YYYY-MM-DD, the night that starts that day) to the
-        names sleeping. Nights must be consecutive. Each block gives check_in,
-        check_out, nights, headcount and people, so one search_hotels stay per block
-        can use headcount as adults. Never decides where anyone sleeps.
-        """
+        """Offline. Pass consecutive night dates mapped to names. Use each block's
+        dates and headcount for search_hotels. To apportion a bill use split_stay_costs."""
 
     @tool("Split stay costs", split_stay_costs_tool, network=False)
     def split_stay_costs():
-        """Local: split each stay's total among the people who sleep there.
-
-        stays are {name, check_in, check_out, total}; roster is as for
-        plan_stay_blocks. A stay's rate is its total over the person-nights the
-        roster puts inside it, so someone who never sleeps there pays nothing toward
-        it. currency is named by the caller and never converted. fee_per_person_night
-        is a per-night charge the caller names (a city tax) added per person. Cents
-        are allocated so each stay sums exactly. Nights no stay covers come back as
-        unallocated_nights. Arithmetic only: it does not price or recommend a stay.
-        """
+        """Offline. Give stays, currency and a nightly roster. Exact cents by
+        person-night. Check unallocated_nights. Use plan_stay_blocks before pricing."""
 
     @tool("Verify draft answer", verify_answer_tool, network=False)
     def verify_answer():
-        """Check a draft reply against this process's recent search payloads.
-
-        Call before sending a reply that quotes fares, stays, dates, airport
-        codes, or links. Lists each amount, currency, IATA code, ISO date, and
-        URL in the draft that no recorded search returned. Drop or re-search
-        every unowned row; do not quote it as found. Sums you computed are
-        unowned unless a payload carries them (e.g. trip_total). Local; may run
-        during a search.
-        """
+        """Local. Before replying, pass the draft text. Remove unsupported prices,
+        currencies, dates, IATA codes and links. Use validate_itinerary for route feasibility."""
 
     @tool("Price history", price_history_tool, network=False)
     def price_history():
-        """Local read of prices this machine observed (opt-in: VIAJANTE_PRICE_HISTORY=1 in the
-        server environment). One exact query in one currency is a series: first_seen,
-        last_seen, lowest, highest, and the change since the previous observation. One
-        observation reports no trend. Currencies are never merged or converted, and nothing is
-        forecast. route is ORIGIN-DEST; date matches a departure, return, check-in or
-        check-out; location names a hotel stay. An unreadable log gives read_error and series
-        null: unknown, not empty. May run during a search.
-        """
+        """Local opt-in log, one query and currency per series. One observation
+        has no trend. Read errors give series=null. For stored offer details use
+        get_travel_memory. For new observations use watch_price."""
 
-    @tool("Watch a price", watch_price_tool, network=True, writes=True)
+    @tool(
+        "Run and record a price watch",
+        watch_price_tool,
+        network=True,
+        writes=True,
+        search=lambda kwargs: kwargs["name"] is not None,
+    )
     def watch_price():
-        """Re-run a saved flight or hotel search and report the change. With no arguments, list
-        saved watches (watches null and status failed when the file cannot be read). With
-        name, kind (flight or hotel) and params (the search_flights or search_hotels
-        arguments): validate, save, then run. Saving under an existing name replaces that
-        watch. With only name, run the saved search. The run records an observation even when
-        the history opt-in is off. Each run bypasses the replay cache for a fresh search,
-        under the one-search lock and provider cooldown. A rate-limited, failed or empty run
-        records nothing. No scheduler
-        and no notification: do not call it in a loop.
-        """
+        """No arguments lists watches locally. Name alone runs a fresh search.
+        Name with kind and params saves or replaces, then runs. Writes on demand only.
+        No scheduler or notifications. For reads use price_history or get_travel_memory."""
+
+    @tool("Read a saved watch quote", get_travel_memory_tool, network=False)
+    def get_travel_memory():
+        """No arguments lists unexpired snapshots. Name reads one.
+        Only watch_price with remember_hours stores these. Check observed_at
+        and expires_at. Never claim current availability."""
 
     @tool("Operational guide", network=False, returns=GuideEnvelope)
-    def get_guide() -> dict:
-        """The long operational guide (markdown); the same text as the viajante://guide resource.
-
-        For clients that do not read MCP resources. Returns {"guide": markdown}. Local;
-        may run during a search.
-        """
-        return stamp_local({"guide": GUIDE})
+    def get_guide(topic: Optional[str] = None) -> dict:
+        """Local. topic=choose lists one purpose per tool. An exact tool name
+        returns its argument_template, filters and alternatives. Omit topic for the full viajante://guide."""
+        try:
+            page = focused_help(topic, GUIDE, descriptions)
+        except ValueError as exc:
+            _reraise(exc, {"topic": topic})
+        if topic is not None and topic in declared_fields:
+            filters = filter_help(declared_fields[topic])
+            if filters:
+                page["filters"] = filters
+        return _compact_result(stamp_local(page))
 
     return server
 

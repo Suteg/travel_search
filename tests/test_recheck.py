@@ -362,11 +362,8 @@ class BlockedTests(unittest.TestCase):
                 self.assertIsNone(result["current"])
 
     def test_machine_cooldown_sends_nothing_and_does_not_report_the_offer_gone(self) -> None:
-        day = date.today() + timedelta(days=30)
-        previous = _previous(
-            _segment("JFK", "LHR", "19:30", "07:30", "BA178", day=day),
-            query=dict(_query(day).to_dict()),
-        )
+        # The recheck compares the departure instant with UTC now, not date.today().
+        previous = _previous(OUTBOUND)
         with tempfile.TemporaryDirectory() as state:
             with patch.dict(os.environ, {"VIAJANTE_STATE_DIR": state}):
                 note_rate_limited()
@@ -1187,11 +1184,8 @@ class EnvelopeTests(unittest.TestCase):
         self._assert_observed(limited)
 
     def test_a_rate_limit_carries_the_cooldown_and_observed_only_when_sent(self) -> None:
-        day = date.today() + timedelta(days=30)
-        previous = _previous(
-            _segment("JFK", "LHR", "19:30", "07:30", "BA178", day=day),
-            query=dict(_query(day).to_dict()),
-        )
+        # The recheck compares the departure instant with UTC now, not date.today().
+        previous = _previous(OUTBOUND)
         with (
             tempfile.TemporaryDirectory() as state,
             patch.dict(os.environ, {"VIAJANTE_STATE_DIR": state}),

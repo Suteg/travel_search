@@ -10,11 +10,21 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_flights import card
+from test_google_flights_public import _round_trip_card
 from viajante.cli import main
 from viajante.cli_report import _print_report
+from viajante.control import SearchDeadline
 from viajante.flights import search_flights
 from viajante.google_flights import GoogleFlightsBlocked
-from viajante.models import FlightLeg, FlightQuery, MultiCity, QuerySuccess, RoundTrip
+from viajante.models import (
+    FlightLeg,
+    FlightQuery,
+    MultiCity,
+    QuerySuccess,
+    RoundTrip,
+    SearchError,
+    SearchErrorCode,
+)
 
 
 def _price(offset: int) -> int:
@@ -60,6 +70,107 @@ class _GridSource:
 
     def close(self) -> None:
         return None
+
+
+class _PublicSource(_GridSource):
+    transport = "public_page"
+
+    def __init__(self, center):
+        super().__init__(center)
+        self.sent = []
+        self.partial = set()
+        self.failures = {}
+
+    def fetch(self, trip):
+        self.sent.append(trip)
+        if trip in self.failures:
+            return self.failures[trip]
+        if isinstance(trip, RoundTrip):
+            nights = (trip.return_date - trip.departure_date).days
+            return [_round_trip_card(trip.departure_date, nights, f"${100 + nights}")]
+        amount = 100 * trip.adults + (trip.departure_date - self.center).days
+        return [card(price="$500", departure="06:00"), card(price=f"${amount}", departure="12:00")]
+
+    def fetch_many(self, trips):
+        return [self.fetch(trip) for trip in trips]
+
+    def fetch_round_trip_window(self, trips, on_day):
+        for i, trip in enumerate(trips):
+            on_day(i, self.fetch(trip))
+
+    def metadata_for(self, trip):
+        return None, isinstance(trip, RoundTrip)
+
+    def card_parse_error(self, trip):
+        if trip in self.partial:
+            return SearchError(SearchErrorCode.CARDS_UNPARSED, "Some cards did not parse.")
+        return None
+
+
+class NearbyReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.day = date.today() + timedelta(days=40)
+        self.source = _PublicSource(self.day)
+        source = patch("viajante.flights.GoogleFlightsHttpSource", return_value=self.source)
+        source.start()
+        self.addCleanup(source.stop)
+
+    def query(self, offset, **kwargs):
+        return FlightQuery("JFK", "LHR", self.day + timedelta(days=offset), **kwargs)
+
+    def run_grid(self, *queries):
+        return search_flights(queries, top=1, sort="departure", nearby_days=2, currency="USD")
+
+    def test_overlap_shops_each_day_once_using_the_full_pool_before_top(self):
+        queries = (self.query(0), self.query(1), self.query(2))
+        report = self.run_grid(*queries)
+        self.assertCountEqual(self.source.sent, [self.query(i) for i in range(-2, 5)])
+        for i, result in enumerate(report.queries):
+            self.assertEqual([o.price for o in result.offers], [500])
+            grid = result.nearby_dates
+            self.assertEqual([p.price for p in grid.prices], list(range(98 + i, 103 + i)))
+            self.assertEqual([p.delta for p in grid.prices], [-2, -1, 0, 1, 2])
+            self.assertTrue(grid.prices[0].cheapest)
+        self.run_grid(*queries)
+        self.assertEqual(len(self.source.sent), 14, "a new search must fetch fresh evidence")
+
+    def test_distinct_occupancy_and_return_dates_do_not_share_rows(self):
+        report = self.run_grid(self.query(0), self.query(0, adults=2))
+        self.assertEqual(len(self.source.sent), 10)
+        self.assertEqual([r.nearby_dates.prices[2].price for r in report.queries], [100, 200])
+        self.source.sent.clear()
+        report = self.run_grid(
+            *[RoundTrip("HAN", "SIN", self.day, self.day + timedelta(days=n)) for n in (5, 6)]
+        )
+        self.assertEqual(len(self.source.sent), 10)
+        for nights, result in zip((5, 6), report.queries, strict=True):
+            self.assertTrue(all(p.price == 100 + nights for p in result.nearby_dates.prices))
+            self.assertTrue(
+                all(
+                    (p.return_date - p.departure_date).days == nights
+                    for p in result.nearby_dates.prices
+                )
+            )
+
+    def test_partial_pages_are_not_reused_and_deadlines_preserve_known_cells(self):
+        self.source.partial.add(self.query(0))
+        self.source.failures[self.query(-1)] = SearchDeadline()
+        report = self.run_grid(self.query(0), self.query(1))
+        self.assertEqual(self.source.sent.count(self.query(0)), 3)
+        self.assertEqual(self.source.sent.count(self.query(1)), 1)
+        for result in report.queries:
+            cells = {p.departure_date: p for p in result.nearby_dates.prices}
+            cut = cells[self.query(-1).departure_date]
+            self.assertEqual(cut.error.code, SearchErrorCode.DEADLINE)
+            self.assertIsNone(cut.price)
+            self.assertEqual(cells[self.query(1).departure_date].price, 101)
+
+    def test_block_stops_later_grids_even_when_a_day_is_already_priced(self):
+        self.source.failures[self.query(-2)] = GoogleFlightsBlocked("paused", status=429)
+        report = self.run_grid(self.query(0), self.query(1))
+        self.assertIsNone(report.queries[1].nearby_dates)
+        self.assertNotIn(self.query(3), self.source.sent)
+        self.assertEqual(report.queries[0].nearby_dates.prices[2].price, 100)
 
 
 class NearbyDateGridTests(unittest.TestCase):

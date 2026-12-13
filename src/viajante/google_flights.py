@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from functools import cached_property
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -171,6 +173,10 @@ def google_flights_url(
 
 
 _BLOCKED_MEMO = threading.local()
+# Both phrases contain " traffic". Look for its stable prefix, then casefold
+# just the surrounding phrase (including e.g. the Unicode ffi ligature).
+_TRAFFIC_PREFIX = re.compile(r" [tT][rR][aA]")
+_MARKER_WIDTH = max(map(len, BLOCK_BODY_MARKERS))
 
 
 def looks_blocked(html: str, final_url: str = "") -> bool:
@@ -178,7 +184,9 @@ def looks_blocked(html: str, final_url: str = "") -> bool:
     if memo is not None and memo[0] is html and memo[1] == final_url:
         return memo[2]
     blocked = _looks_blocked(html, final_url)
-    _BLOCKED_MEMO.entry = (html, final_url, blocked)
+    # Do not keep multi-megabyte responses alive for the lifetime of the worker.
+    if len(html) <= 65536:
+        _BLOCKED_MEMO.entry = (html, final_url, blocked)
     return blocked
 
 
@@ -186,10 +194,12 @@ def _looks_blocked(html: str, final_url: str) -> bool:
     lowered_url = final_url.casefold()
     if any(marker in lowered_url for marker in BLOCK_URL_MARKERS):
         return True
-    lowered = html.casefold()
-    return any(marker in lowered for marker in BLOCK_BODY_MARKERS) or (
-        rpc_error_status(html) is not None
-    )
+    for match in _TRAFFIC_PREFIX.finditer(html):
+        start = match.start()
+        window = html[max(0, start - _MARKER_WIDTH) : start + _MARKER_WIDTH].casefold()
+        if any(marker in window for marker in BLOCK_BODY_MARKERS):
+            return True
+    return rpc_error_status(html) is not None
 
 
 def _is_consent_interstitial(url: str) -> bool:
@@ -238,6 +248,11 @@ class SweepHttpResponse:
     # Set once this body has been counted toward the status-13 burst, so a later
     # parse of the same response does not count it again.
     throttle_observed: bool = False
+
+    @cached_property
+    def blocked(self) -> bool:
+        """Share one scan between batch stop checks and the page parser."""
+        return looks_blocked(self.text, self.url)
 
 
 # Not an HTTP status: marks a multiplexed job whose request raised before any response.
@@ -804,9 +819,9 @@ def is_rate_limited_response(response: SweepHttpResponse) -> bool:
     )
 
 
-def _raise_if_blocked(
-    status: int, body: str, final_url: str, fallback_url: str, advice: Optional[str] = None
-) -> None:
+def _raise_if_blocked(response: SweepHttpResponse, fallback_url: str) -> None:
+    status, body = response.status, response.text
+    final_url, advice = response.url, response.rate_limit
     if status == SWEEP_TRANSPORT_STATUS:
         raise SweepTransportError(
             f"Google Flights request failed before any response: {body}",
@@ -835,7 +850,7 @@ def _raise_if_blocked(
             f"from {urlsplit(fallback_url).netloc}{urlsplit(fallback_url).path}. "
             "Wait a minute and retry this one search."
         )
-    if looks_blocked(body, final_url):
+    if response.blocked:
         raise GoogleFlightsBlocked(
             f"Google Flights blocked the sweep at {final_url or fallback_url}"
         )
@@ -876,7 +891,7 @@ def raise_for_sweep_response(response: SweepHttpResponse, url: str) -> None:
             retry_until=response.retry_until,
         )
     try:
-        _raise_if_blocked(response.status, response.text, response.url, url, response.rate_limit)
+        _raise_if_blocked(response, url)
     except GoogleFlightsBlocked as exc:
         exc.diagnostics = diagnostics
         exc.retry_until = response.retry_until

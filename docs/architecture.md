@@ -22,8 +22,8 @@ That split explains most design choices:
   published, and every highlight or trade-off restates a returned field (or
   says the field is unknown). The agent reads price, duration, stops, layover
   cities, clocks, rating, review count, and coordinates, and says *why*.
-- **Primitives that compose.** `search_dates` (cheapest week), `search_flex`
-  (±N days), `search_explore` (where can I go), `search_flights` (shop one
+- **Primitives that compose.** `search_dates` (calendar for an explicit interval), `search_flex`
+  (±N days and offers), `search_explore` (where can I go), `search_flights` (shop one
   route), `search_hotels`, `search_trip`. The agent chains them. Viajante does
   not try to plan a whole trip in one call.
 - **Refuse to guess.** Unknown currency, a city with several airports, "Europe",
@@ -46,7 +46,7 @@ One library, three ways in:
 
 | Surface | Entry | Notes |
 | --- | --- | --- |
-| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 22 tools. |
+| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 24 tools. |
 | CLI | `viajante <cmd>` → `cli.py` | Same searches, human tables, `--save` JSON. |
 | Library | names in `viajante.__all__`, including `get_flights` | `search_hotels` defaults to Booking. `search_hotel_rooms` and `search_split_tickets` are not package-level imports. |
 
@@ -73,7 +73,9 @@ One library, three ways in:
 | `verify_answer` | — | Local check of a draft reply against the search ledger. |
 | `price_history` | `history` | Local read of the opt-in observation log: per-query, per-currency facts. |
 | `watch_price` | `watch` | Re-run one saved flight/hotel search on demand; change vs the last observation. |
-| `get_guide` | — | The long operational guide (also the `viajante://guide` resource). |
+| `combine_flights` | — | Exact top-k unprotected paths through ledger-backed one-way offers. |
+| `get_travel_memory` | — | Local read of unexpired historical watch snapshots. |
+| `get_guide` | — | Task index, focused call templates or the full `viajante://guide` resource. |
 
 The room-rate helper is in `viajante.skiplagged_hotels`; local stay arithmetic
 is in `viajante.stays`. These helpers are not re-exported from `viajante`.
@@ -82,15 +84,55 @@ The MCP process holds one search lock: a second concurrent search fails
 immediately instead of queueing. Lookups, local stay arithmetic, `price_history`, and the two
 verifiers may run during a search. Identical successful searches within 5 minutes are replayed from an
 in-process cache (`cached: true`) instead of asking Google again.
+Each successful search stores a detached snapshot. Replays take a new ledger slot
+and share the original snapshot, but callers receive independent copies. The first
+claim check or offer lookup builds its index on the snapshot. Only the last 20
+ledger slots count as evidence, even when a replay entry outlives its slot.
 `watch_price` and `recheck_offer` bypass this replay cache for fresh searches.
+
+Opt-in `incremental` flight and hotel searches attach an opaque ID and a
+digest of the replay key to that same snapshot. A `since_result` call must
+match both the tool and the digest before any provider work. An unchanged
+replay needs no copy of the offer tree. A fresh comparison uses JSON Patch
+with a full document fallback above 512 operations or when the patch costs
+at least as many bytes. The ledger always retains the full evidence.
+
+`adaptive.py` allocates up to two waves on the same public client. The
+logical query budget limits sampled airport/date pairs. The transport still
+controls concurrency, retries and cooldowns. Unallocated candidates stay
+outside the observed row count. The first wave supplies all price signals.
+
+`combinations.py` joins ledger-backed tickets at identical airports in UTC.
+For a fixed last ticket, every prefix has the same possible continuations,
+so keeping the cheapest k prefixes preserves the global top k. Count every
+prefix separately. A sorted arrival index lets departures with the same
+connection window share the count and prefix merge.
+
+`travel_memory.py` projects a complete watch run onto an allowlist and links
+it to recorded observation IDs. A locked comparison of the saved watch
+prevents an in-flight run from overwriting a changed watch. The historical
+snapshot stays outside the live evidence ledger and the replay cache.
 
 Loopback HTTP passes `transport_security` to `run()` explicitly, so the allowed Host and Origin
 list is viajante's and does not depend on the SDK default. The server has no authentication
 and is not hosted; `server.json` has no `remotes`.
 
-MCP client compatibility lives at the adapter edge. `mcp_server.py` registers each
-tool with a title and read-only annotations (`openWorldHint` only for tools that go
-through the search runner). `mcp_errors.py` turns a handler `ValueError` into the
+`mcp_catalog.py` supplies the first sentence of each tool description, the task
+index and focused help. `mcp_schema.py` adds units, limits and object shapes to
+a copy of each SDK schema. The handler signatures still own field names and
+defaults. Common filter instructions load on demand with the call template.
+Only a unique match among related tools can add `suggested_tool` to an unknown
+argument error. The caller chooses whether to make a new call.
+
+A flight selector with only `evidence_id` resolves the latest matching offer
+and its query in the process ledger. Validation and rechecks use the same
+domain logic as full inputs. Validation echoes the short selector. References
+cannot override any fields or load data from historical watch snapshots.
+
+`mcp_server.py` sets `openWorldHint` on tools that can contact a provider.
+Only `watch_price` can write. Its no-argument listing and the default
+`get_hotel_details` read run locally during other searches.
+`mcp_errors.py` turns a handler `ValueError` into the
 JSON error body (`invalid_parameter` with an inferred `field`, or
 `search_in_progress`) without touching the handlers. `mcp_guide.py` holds the short
 server instructions and the guide. `SearchError.retry_until` carries the end of a
@@ -423,6 +465,10 @@ They pin owned seams: request bytes, parse of recorded provider bodies,
 filters, ranking, JSON shape. `viajante bench` wraps the suite, ruff, and an
 owned parse corpus (`tests/bench/`) as a keep-or-revert gate for automated
 improvement loops.
+
+[Workload measurements](performance.md) cover overlapping date grids, evidence
+verification, replay, history and the full stdio path. The offline workload
+script runs independently of the gate.
 
 ## Known limits and debt
 
