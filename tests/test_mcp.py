@@ -1103,7 +1103,8 @@ class McpServerImportTests(unittest.TestCase):
         self.assertEqual(server.name, "viajante")
         self.assertIsInstance(server.instructions, str)
         assert isinstance(server.instructions, str)
-        self.assertIn("search_dates is the cheapest week", server.instructions)
+        self.assertIn("Calendar → search_dates", server.instructions)
+        self.assertIn('get_guide(topic="choose")', server.instructions)
         self.assertIn("viajante://guide", server.instructions)
         self.assertIn("viajante://guide", server.resources)
         self.assertIn(
@@ -1170,7 +1171,7 @@ class McpServerImportTests(unittest.TestCase):
                     continue
                 signature = inspect.signature(function)
                 named = {param: object() for param in signature.parameters}
-                if name == "get_hotel_details":
+                if name in {"get_hotel_details", "watch_price"}:
                     response = {"owned": True}
                     with patch(
                         "viajante.mcp_server.run_mcp_tool",

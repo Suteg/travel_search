@@ -38,6 +38,7 @@ from viajante.evidence import (
     owns_amounts,
     record,
     record_snapshot,
+    referenced_flight,
     search_snapshot,
     selected_reference,
     selection_records,
@@ -1201,7 +1202,16 @@ def validate_itinerary_tool(
     *,
     currency: Optional[str] = None,
 ) -> Mapping[str, object]:
-    payload = dict(validate_itinerary(legs, constraints, currency=currency).to_dict())
+    selected: list[Mapping[str, object]] = []
+    for index, leg in enumerate(legs):
+        if "evidence_id" in leg:
+            offer = referenced_flight(leg, field=f"legs[{index}]")
+            selected.append({"status": "ok", "query": offer["evidence"]["query"], "offer": offer})
+        else:
+            selected.append(leg)
+    payload = dict(validate_itinerary(selected, constraints, currency=currency).to_dict())
+    # Echo the supplied selectors, not a second copy of every resolved flight.
+    payload["legs"] = [dict(leg) for leg in legs]
     return stamp_local(payload, partial=payload.get("feasible") is None)
 
 
@@ -1221,6 +1231,10 @@ def recheck_offer_tool(
     allow_substitute: bool = False,
 ) -> Mapping[str, object]:
     """One fresh search, never the replay cache, under the one-search process lock."""
+    if "evidence_id" in offer:
+        if query is not None:
+            raise ValueError("omit query when using an evidence_id reference")
+        offer = referenced_flight(offer, field="offer")
     result = _with_search_lock(
         lambda: recheck_offer(
             offer,

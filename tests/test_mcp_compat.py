@@ -250,10 +250,10 @@ class ToolMetadataTests(_StateDir):
                     self.assertEqual(search.await_count + look.await_count, 1, name)
 
         _session_call(self.server, calls)
-        # room_rates defaults false, so that call stays off the search worker.
+        # Reading a quote and listing watches both stay off the search worker.
         self.assertEqual(
             {n for n, kind in used if kind == "search"},
-            NETWORK_TOOLS - {"get_hotel_details"},
+            NETWORK_TOOLS - {"get_hotel_details", "watch_price"},
         )
 
         async def rates(session):
@@ -674,6 +674,11 @@ class GuideTests(_StateDir):
         ]
         self.assertGreater(len(sentences), 60)
         changed_transport_rules = {
+            # Explicit range vs flexible shop, and detail is available on other flight tools.
+            "search_dates is the cheapest week.",
+            "search_flex is ±N around a named date.",
+            "fetch=detail applies only to search_flights and needs the browser extra plus "
+            "Chromium in the MCP environment.",
             "search_dates is HTTP-calendar only and has no fetch parameter.",
             "Prefer bags / carry_on on the shopping request so Google prices the bag.",
             # A proxied 429 or an unwritable state directory may have no recorded wait.

@@ -147,6 +147,38 @@ five in 1.97 ms median wall time with 434,144 peak traced bytes. This
 measures the path algorithm alone. Tests compare it to exhaustive
 enumeration on smaller pools with time limits, ties and empty results.
 
+## MCP tool selection
+
+The catalogue test uses the real SDK's `tools/list` response and the 24 primary
+templates and 17 variants returned by `get_guide`. It fills placeholders with
+test inputs from `tests/test_mcp_tool_choice.py`. Three calls take no arguments.
+Each of the remaining 38 examples is checked against its own schema and the
+other 23 schemas, giving 874 checks against other tools.
+
+| JSON Schema check | d95df00 | Updated catalogue |
+| --- | ---: | ---: |
+| Examples matching the intended schema | 38 | 38 |
+| Examples also matching another schema | 38 | 2 |
+| Matches across all 874 other-tool checks | 230 | 2 |
+| Compact UTF-8 bytes for the tool list | 64,417 | 64,124 |
+
+The same examples were used on both versions. The old schemas allowed extra
+keys that the server would reject at runtime. The two remaining matches are the
+two directions of the same pair. A watch name can select a local quote with
+`get_travel_memory` or run and record a fresh search with `watch_price`.
+These counts measure schema ambiguity. They say nothing about a particular
+model's accuracy or how many provider calls would have been made.
+
+For the byte counts, serialize the SDK tool objects with aliases, omitting
+nulls, compact JSON separators and no ASCII escaping. The task index itself
+takes 1,888 UTF-8 bytes, compared with 35,789 for the full guide, excluding
+the result envelope. Run the tests without a live provider or Chromium.
+
+```sh
+PYTHONPATH=tests uv run --locked python -m unittest test_mcp_tool_choice test_stdio_finalists
+uv run --locked python scripts/mcp-smoke.py
+```
+
 ## Regression checks
 
 The offline suite checks request counts, separation by occupancy and trip

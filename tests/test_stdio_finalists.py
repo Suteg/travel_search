@@ -228,6 +228,30 @@ class StdioFinalistTests(unittest.TestCase):
                     )
                     self.assertEqual(combined["itineraries"][0]["total"], 175)
                     self.assertEqual(combined["itineraries"][0]["connection_minutes"], [240])
+                    picks = [
+                        {"evidence_id": part["evidence_id"]}
+                        for part in combined["itineraries"][0]["parts"]
+                    ]
+                    checked = payload(
+                        await session.call_tool(
+                            "validate_itinerary",
+                            {
+                                "legs": picks,
+                                "constraints": {
+                                    "chronological": True,
+                                    "required_leg_count": 2,
+                                    "claimed_fare_total": 175,
+                                },
+                            },
+                        )
+                    )
+                    self.assertTrue(checked["feasible"], checked["checks"])
+                    self.assertEqual(checked["legs"], picks)
+                    rechecked = payload(
+                        await session.call_tool("recheck_offer", {"offer": picks[0]})
+                    )
+                    self.assertEqual(rechecked["previous"]["source"], "search_evidence")
+                    self.assertTrue(rechecked["check_completed"])
                     watched = payload(
                         await session.call_tool(
                             "watch_price",
@@ -432,5 +456,12 @@ class StdioFinalistTests(unittest.TestCase):
                     )
                     self.assertTrue(stale.is_error)
                     self.assertIn("invalid_parameter", stale.content[0].text)
+                    for name, request in (
+                        ("validate_itinerary", {"legs": picks, "constraints": {}}),
+                        ("recheck_offer", {"offer": picks[0]}),
+                    ):
+                        expired = await session.call_tool(name, request)
+                        self.assertTrue(expired.is_error)
+                        self.assertIn("evidence_id", expired.content[0].text)
 
         asyncio.run(exercise())

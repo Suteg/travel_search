@@ -39,99 +39,99 @@
   "tools": [
     {
       "name": "search_flights",
-      "description": "Search flights"
+      "description": "Get flight offers for named routes and travel dates."
     },
     {
       "name": "search_dates",
-      "description": "Cheapest-dates calendar"
+      "description": "Get a fare calendar for a fixed route and explicit date range."
     },
     {
       "name": "search_flex",
-      "description": "Flexible-date flight search"
+      "description": "Shop the lowest priced day within ±N days of a target date."
     },
     {
       "name": "search_trip",
-      "description": "Search flights and hotel"
+      "description": "Shop flights and one hotel together for a trip total."
     },
     {
       "name": "search_explore",
-      "description": "Explore destinations"
+      "description": "Discover destinations when only the origin is known."
     },
     {
       "name": "lookup_airports",
-      "description": "Look up airports"
+      "description": "Resolve a city or IATA code to airports."
     },
     {
       "name": "search_hotels",
-      "description": "Search hotels"
+      "description": "Find properties and total stay prices for one or more stays."
     },
     {
       "name": "search_hotel_rooms",
-      "description": "Hotel room rates"
+      "description": "Fetch room rates directly by hotel name and city or Skiplagged ID."
     },
     {
       "name": "get_hotel_details",
-      "description": "Hotel finalist details"
+      "description": "Inspect a returned hotel by selection_id and optionally check room rates."
     },
     {
       "name": "search_split_tickets",
-      "description": "Split-ticket itineraries"
+      "description": "Shop new separate tickets and compare the packaged route."
     },
     {
       "name": "search_hidden_city",
-      "description": "Search hidden-city fares"
+      "description": "Check hidden-city fares only on explicit request."
     },
     {
       "name": "compare_awards",
-      "description": "Compare award to cash"
+      "description": "Compare an existing award quote with a cash fare."
     },
     {
       "name": "lookup_transfers",
-      "description": "Look up point transfers"
+      "description": "Find card transfer paths for a program and points target."
     },
     {
       "name": "combine_flights",
-      "description": "Combine one-way flights"
+      "description": "Join existing one-way offer pools locally into unprotected tickets."
     },
     {
       "name": "validate_itinerary",
-      "description": "Validate itinerary"
+      "description": "Check selected flights against itinerary constraints offline."
     },
     {
       "name": "recheck_offer",
-      "description": "Re-check offer"
+      "description": "Refresh one previous flight offer with a fresh provider search."
     },
     {
       "name": "plan_stay_blocks",
-      "description": "Plan stay blocks"
+      "description": "Group consecutive nights by who sleeps there."
     },
     {
       "name": "split_stay_costs",
-      "description": "Split stay costs"
+      "description": "Allocate known stay totals among occupants."
     },
     {
       "name": "verify_answer",
-      "description": "Verify draft answer"
+      "description": "Check the claims in a draft reply against this process's evidence."
     },
     {
       "name": "price_history",
-      "description": "Price history"
+      "description": "Read recorded price trends or drops across observations."
     },
     {
       "name": "watch_price",
-      "description": "Watch a price"
+      "description": "Save or rerun a named search and record fresh prices."
     },
     {
       "name": "get_travel_memory",
-      "description": "Read travel memory"
+      "description": "Read a historical watch snapshot without refreshing prices."
     },
     {
       "name": "get_runtime_info",
-      "description": "Runtime info"
+      "description": "Identify the running package, Python and hotel schema versions."
     },
     {
       "name": "get_guide",
-      "description": "Operational guide"
+      "description": "Choose a tool or look up a call template."
     }
   ],
   "tools_generated": false,

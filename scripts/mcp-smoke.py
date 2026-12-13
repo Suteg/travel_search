@@ -2,7 +2,7 @@
 
 Run it in an environment that has viajante and an `mcp` SDK installed. CI runs it
 on the minimum supported SDK. Give a command after the script name to smoke another
-launcher: `mcp-smoke.py docker run -i --rm viajante`. Offline: calls only a local tool.
+launcher: `mcp-smoke.py docker run -i --rm viajante`. Offline. Calls only local tools.
 Exits 1 with the failed check on stderr.
 """
 
@@ -78,6 +78,18 @@ async def main() -> None:
             structured = guide.structured_content or {}
             check("guide" in structured, "get_guide returned no guide")
             check(not ENVELOPE - set(structured), "get_guide lacks the envelope")
+            choices = await session.call_tool("get_guide", {"topic": "choose"})
+            index = (choices.structured_content or {}).get("guide", "")
+            check(all(f"- {t.name} — " in index for t in tools), "missing tool in the index")
+            help_page = await session.call_tool("get_guide", {"topic": "search_dates"})
+            page = help_page.structured_content or {}
+            check(
+                set(page.get("argument_template", {})) == {"route", "start", "end"},
+                "bad calendar template",
+            )
+            check(
+                "search_flex" in page.get("alternatives", {}), "missing flexible date alternative"
+            )
             bad = await session.call_tool("get_runtime_info", {"verbos": True})
             check(bad.is_error, "an undeclared argument was accepted")
             text = bad.content[0].text

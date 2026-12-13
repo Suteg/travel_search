@@ -22,8 +22,8 @@ That split explains most design choices:
   published, and every highlight or trade-off restates a returned field (or
   says the field is unknown). The agent reads price, duration, stops, layover
   cities, clocks, rating, review count, and coordinates, and says *why*.
-- **Primitives that compose.** `search_dates` (cheapest week), `search_flex`
-  (±N days), `search_explore` (where can I go), `search_flights` (shop one
+- **Primitives that compose.** `search_dates` (calendar for an explicit interval), `search_flex`
+  (±N days and offers), `search_explore` (where can I go), `search_flights` (shop one
   route), `search_hotels`, `search_trip`. The agent chains them. Viajante does
   not try to plan a whole trip in one call.
 - **Refuse to guess.** Unknown currency, a city with several airports, "Europe",
@@ -75,7 +75,7 @@ One library, three ways in:
 | `watch_price` | `watch` | Re-run one saved flight/hotel search on demand; change vs the last observation. |
 | `combine_flights` | — | Exact top-k unprotected paths through ledger-backed one-way offers. |
 | `get_travel_memory` | — | Local read of unexpired historical watch snapshots. |
-| `get_guide` | — | The long operational guide (also the `viajante://guide` resource). |
+| `get_guide` | — | Task index, focused call templates or the full `viajante://guide` resource. |
 
 The room-rate helper is in `viajante.skiplagged_hotels`; local stay arithmetic
 is in `viajante.stays`. These helpers are not re-exported from `viajante`.
@@ -117,9 +117,22 @@ Loopback HTTP passes `transport_security` to `run()` explicitly, so the allowed 
 list is viajante's and does not depend on the SDK default. The server has no authentication
 and is not hosted; `server.json` has no `remotes`.
 
-MCP client compatibility lives at the adapter edge. `mcp_server.py` registers each
-tool with a title and read-only annotations (`openWorldHint` only for tools that go
-through the search runner). `mcp_errors.py` turns a handler `ValueError` into the
+`mcp_catalog.py` supplies the first sentence of each tool description, the task
+index and focused help. `mcp_schema.py` adds units, limits and object shapes to
+a copy of each SDK schema. The handler signatures still own field names and
+defaults. Common filter instructions load on demand with the call template.
+Only a unique match among related tools can add `suggested_tool` to an unknown
+argument error. The caller chooses whether to make a new call.
+
+A flight selector with only `evidence_id` resolves the latest matching offer
+and its query in the process ledger. Validation and rechecks use the same
+domain logic as full inputs. Validation echoes the short selector. References
+cannot override any fields or load data from historical watch snapshots.
+
+`mcp_server.py` sets `openWorldHint` on tools that can contact a provider.
+Only `watch_price` can write. Its no-argument listing and the default
+`get_hotel_details` read run locally during other searches.
+`mcp_errors.py` turns a handler `ValueError` into the
 JSON error body (`invalid_parameter` with an inferred `field`, or
 `search_in_progress`) without touching the handlers. `mcp_guide.py` holds the short
 server instructions and the guide. `SearchError.retry_until` carries the end of a

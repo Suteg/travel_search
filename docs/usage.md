@@ -899,6 +899,26 @@ See the exported names in [`viajante.__init__`](../src/viajante/__init__.py).
 
 ## MCP tool calls
 
+Check `get_runtime_info()` and the running server's `tools/list` before using new
+parameters. If `get_guide` accepts `topic`, start with `get_guide(topic="choose")`
+when the task is unclear. For the exact arguments, call
+`get_guide(topic="search_flights")` or pass any other tool name. Replace the
+`<...>` slots in `argument_template` or a variant with known inputs. Use JSON
+numbers for amounts, points and numeric IDs. `get_guide()` returns the full guide.
+
+| What the traveller needs | Start here |
+| --- | --- |
+| Offers on specific dates | `search_flights`. Add `nearby_days` to see a calendar while keeping those offers. |
+| Daily fares between two dates | `search_dates`. Use `search_flex` to shop the lowest priced day around a target date. |
+| Destinations from an origin | `search_explore`. For an ambiguous place name, resolve airports with `lookup_airports` first. |
+| A combined flight and stay total | `search_trip` already runs both searches. |
+| Separate tickets, explicitly requested | `search_split_tickets` shops new quotes. `combine_flights` uses existing one-way pools locally. |
+| A hotel or a specific room | `search_hotels` finds properties. With `selection_id`, use `get_hotel_details`. For direct rates by name and city or Skiplagged ID, use `search_hotel_rooms`. |
+| Stored prices | `price_history` reads changes. `get_travel_memory(name=...)` reads a historical quote. Only use `watch_price(name=...)` for a fresh search and recording. |
+
+When an input error includes `error.suggested_tool`, check its template against
+the request. The server has neither run the suggested tool nor removed any filters.
+
 Each tool result starts with a shared envelope: `status`, `completeness`,
 `empty_reason`, `retry_after`, `observed_at` (`lookup_airports` returns a plain
 list). Only `empty_reason: provider_empty` means the provider found nothing;
@@ -931,11 +951,20 @@ For flights and a hotel stay in one request:
 search_trip(routes=["JFK-LHR:2027-04-12:2027-04-19"], location="London", trip="rt")
 ```
 
-To re-check a finalist from an earlier `search_flights` result, pass its offer:
+For one returned flight, copy `offer.evidence.evidence_id` into the selector below.
+Use the first call for a local constraint check and the second for a fresh price.
 
 ```text
-recheck_offer(offer={...offer from search_flights...})
+validate_itinerary(legs=[{"evidence_id":"<id>"}], constraints={"max_stops":1})
+recheck_offer(offer={"evidence_id":"<id>"})
 ```
+
+A selector stands alone. The server resolves the complete offer and query in its
+recent evidence ledger. A restart or eviction expires the reference. If you have
+the original data, you can still pass a full `{status, query, offer}` row for each
+validation leg or the full offer for a recheck. A `result_id` refers to a whole
+search, while a hotel `selection_id` refers to one returned hotel. For direct
+Skiplagged room rates, pass the property's `provider_id` as `hotel_id`.
 
 These are tool-call examples, not Python library calls. The MCP server uses
 stdio by default (local Streamable HTTP is opt-in, see below) and runs one

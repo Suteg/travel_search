@@ -66,9 +66,8 @@ _selections: dict[str, Any] = {}
 def selection_records(payload: Mapping[str, object], report=None) -> dict[str, object]:
     """Attach opaque references to hotel offers this process can open again.
 
-    Flight, calendar, explore, and hidden-city rows are not stored: nothing
-    looks them up. Hidden-city ``evidence`` is a string and must not be treated
-    as a mapping.
+    Flight selections use the snapshot's evidence index instead. Hidden-city
+    ``evidence`` is a string and must not be treated as a mapping.
     """
     records = {}
 
@@ -226,20 +225,48 @@ def selected_reference(selection_id: str, kind: str):
     return selected[1:]
 
 
+def _matching_offers(evidence_id: str) -> Iterable[Mapping[str, object]]:
+    """Check recent snapshots first. Build the lazy indexes outside the ledger lock."""
+    with _lock:
+        entries = tuple(_ledger)
+    for entry in reversed(entries):
+        yield from entry.offers.get(evidence_id, ())
+
+
+def referenced_flight(ref: Mapping[str, object], *, field: str) -> dict[str, Any]:
+    """Resolve a compact selection from live ledger evidence, never a caller's overrides."""
+    key = ref.get("evidence_id")
+    if set(ref) != {"evidence_id"} or not isinstance(key, str) or not key:
+        raise ValueError(
+            f"{field} must contain only the flight's evidence_id when using a reference"
+        )
+    for offer in _matching_offers(key):
+        proof = offer.get("evidence")
+        if (
+            isinstance(proof, Mapping)
+            and proof.get("source") == "google_flights"
+            and isinstance(proof.get("query"), Mapping)
+            and "price" in offer
+            and "legs" in offer
+        ):
+            return deepcopy(dict(offer))
+    raise ValueError(
+        f"{field} needs a recent flight evidence_id from this process. "
+        "Use offer.evidence.evidence_id or pass the full selection."
+    )
+
+
 def find_offer(evidence_id: str, price: float, currency: str) -> Optional[Mapping[str, object]]:
     """The recorded offer with this id, price and currency, or None."""
 
-    with _lock:
-        entries = tuple(_ledger)
-    for entry in entries:
-        for offer in entry.offers.get(evidence_id, ()):
-            proof = offer["evidence"]
-            if (
-                isinstance(proof, Mapping)
-                and offer.get("price") == price
-                and str(offer.get("currency") or proof.get("currency")).upper() == currency
-            ):
-                return deepcopy(dict(offer))
+    for offer in _matching_offers(evidence_id):
+        proof = offer["evidence"]
+        if (
+            isinstance(proof, Mapping)
+            and offer.get("price") == price
+            and str(offer.get("currency") or proof.get("currency")).upper() == currency
+        ):
+            return deepcopy(dict(offer))
     return None
 
 

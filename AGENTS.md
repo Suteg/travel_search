@@ -62,6 +62,7 @@ CLI output, and the landing page; if a screen needs them to make sense, fix the 
 - Public one-way query budgets: `src/viajante/adaptive.py`
 - Historical watch snapshots: `src/viajante/travel_memory.py`
 - MCP result envelope: `src/viajante/envelope.py`
+- MCP task index, templates and tool suggestions: `src/viajante/mcp_catalog.py`. Input hints and nested schemas: `src/viajante/mcp_schema.py`.
 - MCP input-error JSON body: `src/viajante/mcp_errors.py`
 - MCP server instructions and the `viajante://guide` text: `src/viajante/mcp_guide.py`
 - Low-cost carrier list (partial): `src/viajante/flight_offers.py` (`LOW_COST_NAMES`)
@@ -330,6 +331,15 @@ CLI output, and the landing page; if a screen needs them to make sense, fix the 
 - A currency different from the offer's own is refused, never converted.
 
 ## MCP control
+
+- Keep one primary task per tool. `get_guide()` returns the full resource.
+  Topic `choose` lists tasks and a tool name returns its call templates.
+  A wrong-tool hint must never run another tool or drop a field.
+- `validate_itinerary` legs and `recheck_offer` accept a sole `evidence_id` in
+  place of a full flight selection. Resolve it from this process's evidence
+  ledger only. Reject stale or mixed references before provider work.
+- `watch_price()` lists watches locally. A named run shops and records prices.
+  `get_travel_memory(name)` only reads the stored historical quote.
 
 - `incremental` and `since_result` are opt-in. Match the exact search in the process
   ledger before sending a patch. Always retain full evidence in the ledger.

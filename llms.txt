@@ -5,7 +5,7 @@ Fetch locale is English. User prompts may be any language. No implied home hub.
 
 ## Which path
 
-- **MCP tools are listed.** You are connected. Read `status`, `completeness`, and `empty_reason` before the rows. Only `provider_empty` means none found. `get_guide` is the long rules. `get_runtime_info` is the running version.
+- **MCP tools are listed.** You are connected. Read `status`, `completeness`, and `empty_reason` before the rows. Only `provider_empty` means none found. Use `get_guide(topic="choose")` to pick one tool and a tool name as `topic` for its template. `get_runtime_info` is the running version.
 - **Nothing installed, you have a shell.** Primary: `npx -y @viajante/mcp` (needs uv and Python 3.10+). No Node: `uvx --from viajante[mcp] viajante-mcp`. Config below. If `viajante-mcp` says it needs the mcp extra, you are not in a checkout: use the uvx line, not `uv sync` (`uv sync` does not put the binary on PATH).
 - **CLI only** (`viajante` runs, no MCP tools). `viajante <cmd> --help`. If the command is not on PATH, `python -m viajante <cmd>` is the same CLI. `viajante --version` before a new flag. Hotels need `--currency`.
 - **Python.** `from viajante import get_flights, search_flights, search_hotels, validate_itinerary`. A route spec, not a sentence. `search_hotels` defaults to Booking (browser extra); pass `source="google"` and `currency`. `get_hotel_details(report, query_index, offer_index)` is the library form; MCP takes `selection_id`.
@@ -71,7 +71,7 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   trips shift both dates and keep the length. Same public date calendar as
   search_dates, one batch per query. Multi-city omits it. An unpriced day is not
   "no flights".
-- search_dates: cheapest-per-day calendar (cheapest week). Max 31 days.
+- search_dates: daily fares from start to end inclusive. Max 31 days.
 - search_flex: ±N around one date, then one shop. Not a date matrix.
 - search_explore: dest triage from a named origin. A metro code (MIL, NYC)
   runs one explore per member airport, sequentially, and keeps the cheapest
@@ -102,7 +102,10 @@ Every result (except lookup_airports) opens with an envelope: status, completene
 - compare_awards: local award vs cash math. No live award seats.
 - lookup_transfers: local transfer-partner table for a named program.
 - validate_itinerary: local pass/fail/unknown check of selected offers.
-  Pass legs in travel order. arrival_deadline compares the final arrival with a
+  Pass legs in travel order. For recent flights copy offer.evidence.evidence_id.
+  Use {"evidence_id":"<id>"} alone as a leg or as the offer for recheck_offer.
+  Keep result_id for a whole search and selection_id for a hotel.
+  arrival_deadline compares the final arrival with a
   named instant (an explicit offset is UTC; a naive time is local at the arrival
   airport). chronological checks owned segment instants in that order.
   min_stay_days and max_stay_days use owned dates between journeys; one journey
@@ -124,14 +127,17 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   lowest/highest and change since previous. One observation means no trend. No
   forecast, no currency comparison. min_drop_percent selects strict drops against
   drop_basis previous or prior_low within a series.
-- watch_price: re-run one saved search_flights/search_hotels query on demand and
+- watch_price: omit all arguments to list watches locally. With a name,
+  re-run one saved search_flights/search_hotels query on demand and
   report the change vs its last observation. A flight run includes that search's
   `price_insight`. No notifications, no scheduler; do
   not loop it (Google rate-limits). Each run bypasses the replay cache for a fresh search
   under the search lock and provider cooldown. A failed, empty or rate-limited run records nothing.
 - get_runtime_info: executing package, Python, and hotel schema versions. Offline.
 
-- get_guide: the long operational guide (markdown); same text as the `viajante://guide` resource.
+- get_guide: omit topic for the full `viajante://guide` resource. A tool name
+  returns a template, variants when available and related tools. Replace <...>
+  with known inputs. An error.suggested_tool is a hint. No automatic retry.
 
 One search at a time in the MCP process. Every tool has a title and annotations;
 open-world for the search tools, `recheck_offer`, `watch_price`, and `get_hotel_details`

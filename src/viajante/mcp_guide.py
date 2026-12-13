@@ -2,46 +2,57 @@
 
 from __future__ import annotations
 
+from viajante.mcp_catalog import tool_index
+
 # Sent on every connection, so it carries only the rules a model must not miss.
 INSTRUCTIONS = """\
-viajante returns evidence. recommendation labels are roles, not a verdict.
-Read viajante://guide (or get_guide) before a multi-step plan.
+Choose one starting tool. get_guide(topic="choose") lists tasks. Pass a tool name as
+topic for an argument template, filters and alternatives. Full rules at viajante://guide.
 
-Read the envelope first: every tool except lookup_airports puts status, completeness,
-empty_reason, empty_note, completeness_note, error_code and retry_after beside its payload.
-Only empty_reason provider_empty means "none found"; filtered_out means viajante's own filters
-removed the rows; not_loaded means the search did not complete. Read completeness_note
-when partial or blocked.
+Known route and dates → search_flights. Calendar → search_dates. Flexible date plus
+offers → search_flex. Open destination → search_explore. Flights + hotel → search_trip.
+Hotels → search_hotels. With selection_id use get_hotel_details. Direct room rates
+by name or hotel_id → search_hotel_rooms. Avoid repeating searches a tool includes.
+Also search_split_tickets for opt-in split quotes, combine_flights for existing one-way pools.
+Separate tickets are unprotected. With offer.evidence.evidence_id, validate_itinerary
+checks constraints offline and recheck_offer refreshes a fare. check_failed proves nothing.
+Read price trends from the local observation log. get_travel_memory reads past offers.
+watch_price with a name shops and writes. Never loop searches.
 
-Evidence: before replying, pass the draft to verify_answer; it flags amounts, currencies,
-codes, dates and links no search in this process returned. Never invent a fare, bag fee,
-currency, IATA code or exchange rate. Viajante does not convert; you do the FX.
-Currency: pass currency, or name an origin airport so it is proven. Hotels require currency.
-If country, destination or currency is not proven, ask. Unnamed baggage_buffer is 0.
-bags / carry_on: carry_on is cabin bags for the party; checked bags is refused. See get_guide.
-Empty is not absent: no_results, blocked, markup_drift or an empty shortlist is not proof
-that nothing exists. Say what was searched; do not claim availability either way.
-Rate limits: if an error has rate_limited true, tell the user to wait; include retry_after
-(UTC) when known. Do not retry, switch fetch mode or fan out other searches.
-One search at a time per process: a busy error is not an MCP timeout; do not retry it blindly.
-deadline_seconds stops a search early: rows with error code deadline were not loaded, not empty.
-search_hidden_city is Skiplagged (USD), not Google: run it at most once, after a named-route
-search_flights, never when bags were named, and never mix its rows with Google evidence.
-search_dates is the cheapest week, search_flex is +/-N around a named date, search_explore
-is destination triage. max_stops is 0, 1 or 2.
-recheck_offer re-checks a finalist with one fresh search; check_failed means the check did not run,
-never that the offer is gone.
-Also search_split_tickets and combine_flights. Separate tickets are unprotected.
-get_travel_memory holds historical quotes only.
+Read the envelope first except on lookup_airports. Check status, completeness,
+empty_reason and notes.
+Only provider_empty means "none found". filtered_out means local filters removed rows.
+not_loaded means unknown. Empty is not absent. Recommendation labels are roles.
+Before replying, pass the draft to verify_answer. Never invent prices, codes or fees.
+Ask for an unproven country, destination or currency. Hotels require currency except
+Skiplagged USD. No FX. bags / carry_on are checked (unsupported) / cabin (party total).
+max_stops is 0, 1 or 2. Never drop a filter. Honor requested dates, party and cabin.
+Pass carrier and airport lists as comma-separated codes. Times are local. Duration and
+layover limits use hours. With multi-city use fetch=detail (Chromium).
+One search at a time. Busy is not a timeout. deadline_seconds leaves unfinished rows
+unknown. For rate_limited true, tell the user to wait and include retry_after (UTC) when known.
+Do not retry, switch fetch mode or fan out other searches.
+Only on request, search_hidden_city (Skiplagged USD) at most once after search_flights
+for a named route, never with named bags, and never mix its rows with Google evidence.
 """
 
-GUIDE = r"""# viajante MCP guide
+GUIDE = (
+    r"""# viajante MCP guide
 
 ## Overview
 
 viajante-mcp is the stdio MCP server for local flight and hotel search.
 You are connected to it. Call a tool, then read the envelope before the rows.
 This guide is the long reference, also the `viajante://guide` resource and the `get_guide` tool.
+
+## Choose one starting tool
+
+Call get_guide(topic="choose") for this index or use an exact tool name as topic
+for an argument template, filters and alternatives. Avoid running two tools for one question.
+
+"""
+    + tool_index()
+    + r"""
 
 ## Install
 
@@ -79,7 +90,7 @@ Also get_hotel_details, which reads a hotel offer this process returned.
 room_rates false is a local read and may run during a search; room_rates true
 asks the provider and takes the one-search lock.
 Also price_history (local read of recorded observations; may run during a search) and
-watch_price (a search that takes the one-search lock; see Price history and watches).
+watch_price (listing is local, named runs take the search lock, see Price history and watches).
 No auth. One search at a time in this process. A second search while one is
 running raises "a viajante search is already running in this process" immediately.
 That busy error is not MCP timeout -32001; do not treat timeouts as lock-busy
@@ -259,7 +270,12 @@ cooldown_basis distinguishes provider Retry-After from a heuristic pause.
 
 ## Choosing a search tool
 
-search_dates is the cheapest week. search_flex is ±N around a named date.
+search_dates returns daily fares between start and end inclusive, up to 31 days.
+search_flex shops the lowest priced day within ±N days of the target date (around).
+It includes the calendar.
+Keep the requested day's offers with search_flights and nearby_days instead.
+search_trip already shops flights and a hotel. search_split_tickets includes its
+packaged baseline. Use combine_flights only for pools already returned.
 Do not brute-force a date matrix. search_flights nearby_days (default 0, off)
 adds nearby_dates to that search: the cheapest owned fare per day for ±N around
 the requested date, delta against that date, and cheapest true on the lowest
@@ -274,9 +290,9 @@ rest are deadline, not empty. If it returns blocked, stop that request: a separa
 browser's consent or prices are not MCP evidence. If any day failed because Google
 paused the request, stop too: do not follow with search_flex or search_flights. A city
 code (LON and the rest of the metro table) is refused on dates and flex: the error
-names the airports and says to pick one, or use search_flights. fetch=detail applies
-only to search_flights and needs the browser
-extra plus Chromium in the MCP environment. max_stops is 0, 1, or 2; the
+names the airports and says to pick one, or use search_flights. fetch=detail needs the browser
+extra plus Chromium in the MCP environment. Omit fetch for dates and flex.
+max_stops is 0, 1, or 2; the
 product cannot require 3+ stops.
 A metro code (LON, NYC, PAR, TYO, MIL, and the rest of the owned table) named on a
 search_flights or search_trip route expands to its member airports. The payload
@@ -331,6 +347,22 @@ arrival date is timing_proven false and is used only when no proven pair exists 
 Ticket queries carry occupancy, cabin, bags and carrier filters; clock, layover, via and overnight
 filters do not apply per ticket. min_connection_hours (default 3) is a planning default, not
 evidence.
+
+## Reuse a returned selection
+
+- For one flight, copy offer.evidence.evidence_id. Pass {"evidence_id": "<id>"} as
+  recheck_offer.offer or as each entry of validate_itinerary.legs. Recheck shops
+  once. Validation stays local. A combined itinerary exposes the same ID on each part.
+  Do not attach query, price or status to a reference. Full validation rows still need
+  status "ok", query and offer. A stale ID sends no request.
+- For a pool of flights, use result_id from search_flights with incremental=true.
+  combine_flights needs query_index for a batch. since_result means the same search.
+- For a hotel selection_id, use get_hotel_details. Ask for room_rates=true only when
+  needed. Use search_hotel_rooms for direct name and city or Skiplagged provider_id
+  as hotel_id. Do not fetch the same rates twice.
+- A watch name identifies saved parameters. Use get_travel_memory for retained
+  offers and price_history for recorded changes. watch_price with no arguments
+  lists watches locally. Only a named run asks a provider.
 
 ## Local tools
 
@@ -505,3 +537,4 @@ detail, round-trip and multi-city.
 Do not invent a bag fee. Fetch locale is English. User prompts may be any language.
 Compute ISO dates from today; do not send a past start.
 """
+)

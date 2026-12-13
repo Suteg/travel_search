@@ -234,6 +234,8 @@ def watch_price_tool(
                 f"from 1 to {travel_memory.MAX_HOURS}"
             )
     if name is None:
+        if kind is not None or params is not None:
+            raise ValueError("name is required to save a watch")
         try:
             return stamp_local({"watches": list_watches()})
         except UnreadableStateError as exc:
