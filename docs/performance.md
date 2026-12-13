@@ -100,6 +100,53 @@ from 11.85 to 6.69 ms. Peak traced allocations fell from 39,371,850 to
 17,557,996 bytes. The live sweep took 1.254 seconds. One request cannot
 establish an end-to-end network speedup. The page was discarded.
 
+## Opt-in planning workloads
+
+The same script also compares full replay with `since_result` on a build
+supporting both. This section reports one additional run on Python 3.13.7
+and MCP 2.3.0. Each day has eight fixture offers. A warm replay sends zero
+provider requests in both modes. The size is the UTF-8 encoded SDK
+`CallToolResult`, including text and structured content. JSON-RPC framing
+and network compression are outside this measurement.
+
+| Window | Full bytes | Unchanged bytes | One fare and all timestamps changed, bytes |
+| --- | ---: | ---: | ---: |
+| 7 days, 56 offers | 242,928 | 882 | 14,758 |
+| 31 days, 248 offers | 1,070,934 | 882 | 55,414 |
+
+The changed case expires the cache, advances the fixture clock by six
+minutes and changes one fare from 428 to 419. It repeats every provider
+request through the public-page parser. The script applies the patch to
+the initial response and checks the result against the complete new
+document. Encoded sizes can vary slightly with the fetch timing field.
+
+| Warm MCP replay including serialization | Full | Incremental |
+| --- | ---: | ---: |
+| 7 days, median wall µs | 3,979 | 529 |
+| 7 days, median process CPU µs | 3,402 | 474 |
+| 7 days, peak traced bytes | 786,393 | 26,609 |
+| 31 days, median wall µs | 12,213 | 710 |
+| 31 days, median process CPU µs | 11,367 | 542 |
+| 31 days, peak traced bytes | 3,444,424 | 27,157 |
+
+A separate stdio client saw a median of 14.0 ms for seven full days and
+3.94 ms for the unchanged reply. Measurements include local process and
+pipe overhead. The reductions depend on payload size and cache hits.
+
+A three-query budget over seven candidate days fetched three pages
+(9,246 decoded bytes) and marked the other four unsearched. The full
+search fetched seven (21,574 bytes). This trades coverage for fewer
+requests. The seven-day watch with 56 historical offers occupied 33,061
+bytes in the watches file, down from 93,645 in the initial indented
+prototype with repeated query data. The separate observation log still
+records one observation per priced query.
+
+A synthetic six-leg case with 100 eligible tickets per leg has exactly
+10¹² time-compatible paths. The local solver counted them and returned
+five in 1.97 ms median wall time with 434,144 peak traced bytes. This
+measures the path algorithm alone. Tests compare it to exhaustive
+enumeration on smaller pools with time limits, ties and empty results.
+
 ## Regression checks
 
 The offline suite checks request counts, separation by occupancy and trip

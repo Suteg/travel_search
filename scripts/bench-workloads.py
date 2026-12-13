@@ -6,6 +6,7 @@ another checkout's src. Timings are descriptive, never the viajante bench gate.
 
 import asyncio
 import gc
+import inspect
 import json
 import os
 import statistics
@@ -57,7 +58,7 @@ class Pages:
         self.bodies = {}
         probe = PublicGoogleFlightsHttpSource(currency="USD", client=object())
         template = _results_page([_itinerary_row("JFK", "LHR", h, 420 + h) for h in range(8, 16)])
-        for offset in range(-3, 23):
+        for offset in range(-3, 31):
             day = OUT + timedelta(days=offset)
             url = probe._url(FlightQuery("JFK", "LHR", day))
             self.bodies[url] = template.replace(
@@ -162,6 +163,103 @@ def history_io():
     assert history.price_history()["stored_entries"] == 2000
 
 
+def planning(pages, call):
+    """Same MCP response and pages, first full, then opt-in deltas and bounded scope."""
+    from random import Random
+
+    from test_combinations import _pool
+    from test_incremental_adaptive import apply_delta
+    from viajante import watch
+    from viajante.combinations import _paths
+
+    args = {"routes": [f"JFK-LHR:{OUT + timedelta(days=i)}" for i in range(7)], "currency": "USD"}
+
+    def replay_window(days):
+        request = {
+            "routes": [f"JFK-LHR:{OUT + timedelta(days=i)}" for i in range(days)],
+            "currency": "USD",
+        }
+        pages.sent.clear()
+        with patch("viajante.flights.datetime") as clock:
+            clock.now.return_value = T0
+            initial = call("search_flights", dict(request, incremental=True)).structured_content
+        assert len(pages.sent) == days and all(len(q["offers"]) == 8 for q in initial["queries"])
+        first = pages.sent[0]
+        pages.sent.clear()
+
+        def replay(incremental):
+            query = dict(request, since_result=initial["result_id"]) if incremental else request
+            response = call("search_flights", query)
+            assert response.structured_content["cached"] and not pages.sent
+            if incremental:
+                assert response.structured_content["patch"] == []
+            return len(response.model_dump_json(by_alias=True, exclude_none=True).encode())
+
+        sizes = []
+        for incremental in (False, True):
+            sizes.append(replay(incremental))
+            label = f"{days} days, " + ("delta" if incremental else "full")
+            measure(label, lambda incremental=incremental: replay(incremental))
+            print(label, "MCP CallToolResult bytes:", sizes[-1])
+        assert sizes[1] < sizes[0] / 100
+
+        # Simulate cache expiry. All retrieval times change and one fare moves.
+        with (
+            patch.dict(pages.bodies, {first: pages.bodies[first].replace("428", "419")}),
+            patch("viajante.flights.datetime") as clock,
+        ):
+            clock.now.return_value = T0 + timedelta(minutes=6)
+            with patch.object(mcp_handlers, "CACHE_SECONDS", 0):
+                changed = call("search_flights", dict(request, since_result=initial["result_id"]))
+            full = call("search_flights", dict(request, incremental=True)).structured_content
+            assert len(pages.sent) == days and full["queries"][0]["offers"][0]["price"] == 419
+            assert full["observed_at"] != initial["observed_at"]
+            assert apply_delta(initial, changed.structured_content) == dict(full, cached=False)
+            print(
+                days,
+                "days, changed MCP CallToolResult bytes:",
+                len(changed.model_dump_json(by_alias=True, exclude_none=True).encode()),
+            )
+
+    replay_window(7)
+    replay_window(31)
+
+    def fresh(budget):
+        mcp_handlers._CACHE.clear()
+        evidence.clear()
+        pages.sent.clear()
+        request = dict(args, query_budget=budget) if budget else args
+        response = call("search_flights", request).structured_content
+        assert len(pages.sent) == len(response["queries"]) == (budget or 7)
+        assert all(len(q["offers"]) == 8 for q in response["queries"])
+        if budget:
+            assert response["completeness"] == "partial"
+            assert len(response["coverage"]["scope"]["unsearched_queries"]) == 7 - budget
+
+    for budget in (None, 3):
+        measure("7 days, budget " + str(budget or 7), lambda budget=budget: fresh(budget))
+        print(
+            "GETs, decoded bytes:",
+            len(pages.sent),
+            sum(len(pages.bodies[u].encode()) for u in pages.sent),
+        )
+
+    saved = watch.watch_price_tool("fixture", kind="flight", params=args, remember_hours=1)
+    assert saved["remembered"] and saved["recorded"] == 7
+    snapshot = watch.get_travel_memory_tool("fixture")["memory"]
+    assert sum(len(row["offers"]) for row in snapshot["queries"]) == 56
+    print("7 days, watches file bytes:", watch._path().stat().st_size)
+
+    rng = Random(1)
+    pools = [_pool(i * 2, 100, rng) for i in range(6)]
+
+    def paths():
+        count, best = _paths(pools, 180, None, 5)
+        assert count == 10**12 and len(best) == 5 and best[0][0] == 6
+
+    measure("6 x 100 synthetic paths", paths)
+
+
 async def stdio(route):
     """Client, pipes, server, schema validation and back. Exclude initialization."""
     from mcp import ClientSession, StdioServerParameters
@@ -178,10 +276,21 @@ async def stdio(route):
         args = {"routes": [route], "currency": "USD"}
         initial = await session.call_tool("search_flights", args)
         assert not initial.is_error and initial.structured_content["status"] == "ok"
-        for name, request in (
-            ("search_flights", args),
-            ("verify_answer", {"answer": "JFK LHR USD 428"}),
-        ):
+        workloads = [
+            ("search_flights", "search_flights", args),
+            ("verify_answer", "verify_answer", {"answer": "JFK LHR USD 428"}),
+        ]
+        if "incremental" in inspect.signature(mcp_handlers.search_flights_tool).parameters:
+            batch = {
+                "routes": [f"JFK-LHR:{OUT + timedelta(days=i)}" for i in range(7)],
+                "currency": "USD",
+            }
+            base = await session.call_tool("search_flights", dict(batch, incremental=True))
+            delta = dict(batch, since_result=base.structured_content["result_id"])
+            workloads.extend(
+                [("7 full", "search_flights", batch), ("7 delta", "search_flights", delta)]
+            )
+        for label, name, request in workloads:
             samples = []
             for _ in range(10):
                 start = time.perf_counter_ns()
@@ -189,7 +298,9 @@ async def stdio(route):
                 samples.append(time.perf_counter_ns() - start)
                 assert not result.is_error and result.structured_content["status"] == "ok"
                 assert result.structured_content["cached" if name == "search_flights" else "ok"]
-            print(f"stdio {name} wall us: {statistics.median(samples[1:]) / 1000:.2f}")
+                if "since_result" in request:
+                    assert result.structured_content["patch"] == []
+            print(f"stdio {label} wall us: {statistics.median(samples[1:]) / 1000:.2f}")
 
 
 def main():
@@ -226,6 +337,8 @@ def main():
         assert json.loads(replay.content[0].text) == replay.structured_content
         print("MCP replay text bytes:", len(replay.content[0].text.encode()))
         measure("MCP verify", lambda: call("verify_answer", {"answer": "JFK LHR USD 428"}))
+        if "incremental" in inspect.signature(mcp_handlers.search_flights_tool).parameters:
+            planning(pages, call)
     history_io()
     asyncio.run(stdio(route))
 
