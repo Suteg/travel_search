@@ -295,6 +295,68 @@ class ImmutabilityAndBoundsTests(_State):
         self.assertEqual(len(after), 2)
         self.assertEqual(history.read_observations()[0]["cheapest"], 500.0)
 
+    def test_full_log_revalidates_same_size_edits_and_preserves_unknown_rows(self) -> None:
+        path = self.state / history.HISTORY_FILE
+        first, second, third, fourth = [
+            history.flight_observations(_flight_report(amount), {})[0]
+            for amount in (100, 200, 300, 400)
+        ]
+        with patch.object(history, "MAX_ENTRIES", 2):
+            history.append_observations([first, second])
+            with patch.object(history, "_valid", wraps=history._valid) as validate:
+                history.append_observations([third])
+            self.assertEqual(validate.call_count, 1)
+            before = path.read_bytes()
+            damaged = b"!" + before[1:]
+            path.write_bytes(damaged)
+            history.append_observations([fourth])
+            self.assertTrue(path.read_bytes().startswith(damaged))
+            self.assertEqual(
+                [row["id"] for row in history.read_observations()], [third["id"], fourth["id"]]
+            )
+
+    def test_only_fully_validated_bytes_use_the_group_decoder(self) -> None:
+        path = self.state / history.HISTORY_FILE
+        row = history.flight_observations(_flight_report(430), {})[0]
+        history.append_observations([row] * 260)
+        original = path.read_bytes()
+        expected = history.price_history(limit=1)
+        with patch.object(history, "_valid", side_effect=AssertionError("validated twice")):
+            self.assertEqual(history.price_history(currency="USD", limit=1), expected)
+        # A JSON array would be valid inside an array of rows, but it is not an observation.
+        for invalid in (b"[]", b"!", b""):
+            path.write_bytes(original + invalid + b"\n")
+            self.assertEqual(history.price_history(limit=1), expected)
+            self.assertEqual(history.price_history(currency="USD", limit=1), expected)
+        path.write_bytes(original.rstrip(b"\n"))
+        self.assertEqual(history.price_history(limit=1), expected)
+        history.append_observations([row])
+        self.assertEqual(history.price_history()["stored_entries"], 261)
+
+    def test_large_series_rechecks_bytes_filters_permissions_and_recording(self) -> None:
+        path = self.state / history.HISTORY_FILE
+        row = history.flight_observations(_flight_report(430), {})[0]
+        history.append_observations([row] * 200)
+        result = history.price_history(route="JFK-LHR")
+        result["series"][0]["observations"].clear()
+        with patch.object(history, "_valid", side_effect=AssertionError("decoded again")):
+            hit = history.price_history(route="JFK-LHR")
+            self.assertEqual(len(hit["series"][0]["observations"]), 20)
+        self.assertEqual(history.price_history(currency="JPY")["series"], [])
+        self.enable()
+        self.assertTrue(history.price_history(route="JFK-LHR")["recording_enabled"])
+        path.write_bytes(path.read_bytes().replace(b'"cheapest":430', b'"cheapest":540'))
+        updated = history.price_history(route="JFK-LHR")
+        self.assertEqual(updated["series"][0]["trend"]["lowest"]["cheapest"], 540)
+        with patch.object(history, "read_optional_bytes", side_effect=PermissionError()):
+            self.assertIsNone(history.price_history(route="JFK-LHR")["stored_entries"])
+            with self.assertRaises(UnreadableStateError):
+                history.append_observations([row])
+            with self.assertRaises(UnreadableStateError):
+                history.clear_history()
+        self.assertEqual(history.clear_history(), (200, 0))
+        self.assertEqual(history.price_history(route="JFK-LHR")["series"], [])
+
     def test_cap_drops_only_the_oldest(self) -> None:
         self.enable()
         with patch.object(history, "MAX_ENTRIES", 3):
@@ -1054,7 +1116,7 @@ class EnvelopeTests(_State):
         self.assertEqual(len(payload["series"]), 1)
 
     def test_unreadable_history_is_failed_blocked_and_series_is_null(self) -> None:
-        with patch("viajante.history.read_observations", side_effect=self.DENIED):
+        with patch("viajante.history._log_bytes", side_effect=self.DENIED):
             payload = watch.price_history_tool(route="JFK-LHR")
         self.assertEqual(payload["status"], "failed")
         self.assertEqual(payload["completeness"], "blocked")
