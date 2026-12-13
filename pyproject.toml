@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "viajante"
-version = "1.7.0"
+version = "1.8.0"
 description = "Flight and hotel search for the terminal, Python, and AI assistants."
 readme = "README.md"
 requires-python = ">=3.10"

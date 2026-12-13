@@ -15,16 +15,26 @@ Setup (once per computer)
   start timeout; the setup page for that client says so.
 
 Tools (MCP names)
-- search_flights: routes such as JFK-LHR:2027-06-15 (one-way), or a round trip with
-  trip "rt" and ORIGIN-DEST:OUT:BACK.
-- search_hotels: location, check_in, check_out, currency. Hotels always need a currency.
-- search_dates (cheapest week), search_flex (plus or minus N days around a date),
-  search_explore (destination ideas from one origin), search_trip (flight plus hotel).
-- search_split_tickets, search_hidden_city (Skiplagged, USD, run at most once).
-- get_hotel_details, search_hotel_rooms, recheck_offer, validate_itinerary,
-  compare_awards, lookup_transfers, plan_stay_blocks, split_stay_costs, lookup_airports,
-  price_history, watch_price, verify_answer, get_runtime_info, get_guide.
-Read the installed tool list; a client may show only some of these.
+- Check get_runtime_info and the installed tool list. If get_guide accepts topic, use
+  get_guide(topic="choose") for a task index, or a tool name for its call template.
+- Resolve an ambiguous origin with lookup_airports. Use search_flights for a dated
+  route such as JFK-LHR:2027-06-15. For a round trip use trip "rt" and ORIGIN-DEST:OUT:BACK.
+- Use search_dates for daily fares in a date range, search_flex to shop the lowest
+  priced day around a target date and search_explore for an open destination.
+- search_trip already searches flights and one hotel. For stays alone use search_hotels.
+  Name the currency for Google or Booking. Skiplagged quotes USD.
+- Use get_hotel_details with selection_id. Use search_hotel_rooms for direct room rates.
+- For separate tickets on request, search_split_tickets shops new fares. combine_flights
+  joins returned one-way pools locally. Separate tickets are unprotected.
+- Only on request, use search_hidden_city once after a matching flight search.
+  Skip it for named bags.
+- Use validate_itinerary for local flight constraints and recheck_offer for a fresh fare.
+  A recent flight's {"evidence_id":"<id>"} can identify one selection.
+- compare_awards compares an award with cash. lookup_transfers lists transfer paths.
+  plan_stay_blocks groups nights by occupants. split_stay_costs divides known totals.
+- price_history shows recorded changes. get_travel_memory reads saved historical quotes.
+  watch_price with a name shops and records prices. With no arguments it lists watches.
+- Use verify_answer to check a draft reply against the evidence.
 
 Reading a result
 Every search tool except lookup_airports returns an envelope. Read these before any row:
@@ -49,7 +59,7 @@ Rules that protect the user
 - Results are evidence, not advice. Do not add a recommendation the data does not show.
 - Before you state a final answer, pass the draft to verify_answer. It flags amounts,
   codes, dates and links that no search in this session returned.
-- "Cheapest" and "best" are labels viajante gives a row. Repeat the fields behind them.
+- Shortlist labels identify roles. Only state what the returned fields support.
 - Check the final total and the cancellation terms on the provider's page before booking.
 
 Examples (MCP arguments, not Python)
@@ -60,7 +70,7 @@ For the Python library, the function names are get_flights, search_hotels, Hotel
 to_dict(). Install with pip install viajante. Only use this if the user asked for code.
 
 Limits to tell the user about
-- One search runs at a time per computer. A busy error is not a timeout; wait and try once.
+- One search runs at a time per server process. A busy error is not a timeout; wait and try once.
 - Google may pause requests after too many searches. The result then says blocked with
   rate_limited true and retry_after. Wait until retry_after. Do not retry in a loop, and do
   not switch fetch modes to get around it.

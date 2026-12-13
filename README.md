@@ -88,7 +88,7 @@ only takes a URL can use `viajante-mcp --transport streamable-http`; it has no
 auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#mcp-client-compatibility)).
 
 <details>
-<summary>All 22 MCP tools</summary>
+<summary>All 24 MCP tools</summary>
 
 | Tool | What it does |
 | --- | --- |
@@ -101,6 +101,7 @@ auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajant
 | `get_hotel_details` | A hotel offer from this session, plus an optional room quote |
 | `search_trip` | Flights and hotel together, summed when compatible |
 | `search_split_tickets` | Opt-in separately ticketed itineraries (connections not protected) |
+| `combine_flights` | Join returned one-way offers locally as unprotected separate tickets |
 | `search_hidden_city` | Opt-in Skiplagged hidden-city fares |
 | `recheck_offer` | One fresh search to re-check an earlier offer |
 | `validate_itinerary` | Check a proposed itinerary against search evidence |
@@ -112,8 +113,9 @@ auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajant
 | `verify_answer` | Flag amounts, codes, dates, or links no search returned |
 | `price_history` | Prices this machine recorded for a query (opt-in) |
 | `watch_price` | Re-run a saved search and report the change |
+| `get_travel_memory` | Read saved historical watch quotes locally |
 | `get_runtime_info` | Installed version, offline |
-| `get_guide` | Long operational guide |
+| `get_guide` | Task index, tool-specific call templates or full operational guide |
 
 </details>
 

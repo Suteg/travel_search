@@ -9,6 +9,43 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-14
+
+### Added
+
+- Two new local MCP tools bring the catalogue to 24. `combine_flights`
+  joins two to six previously returned one-way offer pools, checking
+  connections in UTC. These are separate, unprotected tickets.
+  `get_travel_memory` reads historical quotes saved by an explicit
+  `watch_price` run with `remember_hours`. Check the observation and expiry
+  times before using a snapshot.
+- `get_guide(topic="choose")` lists one task per tool. Pass a tool name as
+  `topic` for its argument template, variants, filters and related tools.
+  Calling without arguments still returns the complete guide.
+- `validate_itinerary` and `recheck_offer` accept a recent flight's
+  `evidence_id` as a compact selector. Validation stays local. A recheck
+  makes a fresh search when the flight identity is complete. Full inputs
+  still work.
+- `search_flights` supports `query_budget` and `adaptive_days` for bounded
+  public one-way searches. Coverage identifies unsearched routes and dates.
+- Flight and hotel searches accept `incremental=true` to return a result ID.
+  Repeat the same query with `since_result` for JSON Patch or a full reply.
+- `price_history` can select recorded drops against the previous observation
+  or prior low in the same currency. Client setup pages now include
+  installation checks and troubleshooting.
+
+### Changed
+
+- Input schemas describe units, accepted values and nested arguments.
+  Unknown fields can return a `suggested_tool` when they fit one related
+  tool. The caller decides whether to make another call.
+- MCP replays share immutable search snapshots internally. Validation,
+  claim checks, history reads and overlapping flight calendars reuse work.
+  Listing saved watches can run during a search. Named runs still fetch
+  fresh prices and record successful observations.
+- Updated the browser extra to Playwright 1.65.2. If you use browser
+  features, install its matching Chromium build in the same environment.
+
 ## [1.7.0] - 2026-11-26
 
 ### Added
@@ -741,7 +778,8 @@ history up to commit 6ee0fb7.
 
 First public release.
 
-[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.7.0...develop
+[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.8.0...main
+[1.8.0]: https://github.com/felipebasurto/viajante/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/felipebasurto/viajante/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/felipebasurto/viajante/compare/v1.5.7...v1.6.0
 [1.5.7]: https://github.com/felipebasurto/viajante/compare/v1.5.6...v1.5.7
