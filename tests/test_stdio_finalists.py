@@ -6,7 +6,9 @@ import _isolate  # noqa: F401
 import asyncio
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 import unittest
 
 BOOTSTRAP = """
@@ -26,6 +28,12 @@ class FlightSource:
     def __init__(self, **kwargs):
         self.config = SimpleNamespace(html_lang="en", currency=kwargs["currency"], country=None)
     def fetch(self, query):
+        if (query.origin, query.destination) == ("LHR", "MAD"):
+            segment = RawSegment("LHR", "MAD", "14:00", "17:15", "Iberia", "IB1",
+                date(2099, 7, 2), "IB", date(2099, 7, 2), "Europe/London", "Europe/Madrid")
+            journey = RawJourneyLeg("14:00", "17:15", "2 hr 15 min", "Nonstop", (segment,))
+            return [RawFlightCard("Iberia", "14:00", "17:15", "2 hr 15 min", "Nonstop",
+                "$75", legs=(journey,))]
         segment = RawSegment("JFK", "LHR", "22:00", "10:00", "British Airways", "BA100",
             date(2099, 7, 1), "BA", date(2099, 7, 2), "America/New_York", "Europe/London")
         journey = RawJourneyLeg("22:00", "10:00", "7 hr", "Nonstop", (segment,))
@@ -147,6 +155,7 @@ EXPECTED_TOOLS = [
     "search_hidden_city",
     "compare_awards",
     "lookup_transfers",
+    "combine_flights",
     "validate_itinerary",
     "recheck_offer",
     "plan_stay_blocks",
@@ -154,6 +163,7 @@ EXPECTED_TOOLS = [
     "verify_answer",
     "price_history",
     "watch_price",
+    "get_travel_memory",
     "get_guide",
 ]
 
@@ -170,7 +180,13 @@ class StdioFinalistTests(unittest.TestCase):
             return json.loads(next(item.text for item in result.content if item.type == "text"))
 
         async def exercise():
-            parameters = StdioServerParameters(command=sys.executable, args=["-c", BOOTSTRAP])
+            state = tempfile.TemporaryDirectory()
+            self.addCleanup(state.cleanup)
+            parameters = StdioServerParameters(
+                command=sys.executable,
+                args=["-c", BOOTSTRAP],
+                env={"VIAJANTE_STATE_DIR": state.name, "PATH": os.environ.get("PATH", "")},
+            )
             async with stdio_client(parameters) as (reader, writer):
                 async with ClientSession(reader, writer) as session:
                     await session.initialize()
@@ -190,6 +206,49 @@ class StdioFinalistTests(unittest.TestCase):
                     offer = original["queries"][0]["offers"][0]
                     self.assertNotIn("selection_id", offer)
                     self.assertEqual(offer["price"], 100)
+                    args = {
+                        "routes": ["JFK-LHR:2099-07-01", "LHR-MAD:2099-07-02"],
+                        "currency": "USD",
+                        "query_budget": 2,
+                    }
+                    full = payload(
+                        await session.call_tool("search_flights", {**args, "incremental": True})
+                    )
+                    token = full["result_id"]
+                    delta = payload(
+                        await session.call_tool("search_flights", {**args, "since_result": token})
+                    )
+                    self.assertEqual(delta["patch"], [])
+                    self.assertTrue(delta["cached"])
+                    combined = payload(
+                        await session.call_tool(
+                            "combine_flights",
+                            {"legs": [{"result_id": token, "query_index": i} for i in range(2)]},
+                        )
+                    )
+                    self.assertEqual(combined["itineraries"][0]["total"], 175)
+                    self.assertEqual(combined["itineraries"][0]["connection_minutes"], [240])
+                    watched = payload(
+                        await session.call_tool(
+                            "watch_price",
+                            {
+                                "name": "connection",
+                                "kind": "flight",
+                                "params": args,
+                                "remember_hours": 6,
+                            },
+                        )
+                    )
+                    self.assertTrue(watched["remembered"])
+                    memory = payload(
+                        await session.call_tool("get_travel_memory", {"name": "connection"})
+                    )
+                    self.assertTrue(memory["memory"]["historical"])
+                    self.assertNotIn("token-100", json.dumps(memory))
+                    changes = payload(
+                        await session.call_tool("price_history", {"min_drop_percent": 0})
+                    )
+                    self.assertEqual(changes["series"], [])
                     hidden_city = payload(
                         await session.call_tool(
                             "search_hidden_city",
@@ -355,5 +414,23 @@ class StdioFinalistTests(unittest.TestCase):
                         if item["constraint"] == "arrival_deadline"
                     )
                     self.assertEqual(status, "pass")
+
+            # New server, same private state. Only the opted-in historical record survives.
+            async with stdio_client(parameters) as (reader, writer):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    reopened = payload(
+                        await session.call_tool("get_travel_memory", {"name": "connection"})
+                    )
+                    self.assertEqual(reopened, memory)
+                    verified = payload(
+                        await session.call_tool("verify_answer", {"answer": "USD 100"})
+                    )
+                    self.assertEqual(verified["error_code"], "no_search_recorded")
+                    stale = await session.call_tool(
+                        "search_flights", {**args, "since_result": token}
+                    )
+                    self.assertTrue(stale.is_error)
+                    self.assertIn("invalid_parameter", stale.content[0].text)
 
         asyncio.run(exercise())

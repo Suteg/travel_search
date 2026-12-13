@@ -124,6 +124,11 @@ class Snapshot(dict[str, object]):
     def __init__(self, payload: Mapping[str, object], selections=None) -> None:
         super().__init__((key, _copy_value(value)) for key, value in payload.items())
         self.selections = dict(selections or {})
+        self.search_key: Optional[tuple[str, bytes]] = None
+
+    @cached_property
+    def result_id(self) -> str:
+        return "result_" + uuid4().hex
 
     def replay(self) -> dict[str, object]:
         result = {key: _copy_value(value) for key, value in self.items()}
@@ -187,6 +192,21 @@ def record(
     """Record a private copy and return the original result to its caller."""
     record_snapshot(Snapshot(payload, selections), cancelled=cancelled)
     return payload
+
+
+def search_snapshot(result_id: str, tool: str, digest: Optional[bytes] = None) -> Snapshot:
+    """Internal read-only borrow. Only a recent search of this exact kind qualifies."""
+    with _lock:
+        for entry in reversed(_ledger):
+            if entry.search_key is None or entry.result_id != result_id:
+                continue
+            if entry.search_key[0] != tool:
+                break
+            if digest is not None and digest != entry.search_key[1]:
+                break
+            return entry
+    field = "since_result" if digest is not None else "legs"
+    raise ValueError(f"{field} references an unknown, expired or mismatched result_id")
 
 
 def selected_reference(selection_id: str, kind: str):

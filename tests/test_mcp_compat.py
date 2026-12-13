@@ -108,6 +108,8 @@ NETWORK_TOOLS = {
 WRITING_TOOLS = {"watch_price"}
 LOCAL_TOOLS = {
     "get_runtime_info",
+    "combine_flights",
+    "get_travel_memory",
     "lookup_airports",
     "compare_awards",
     "lookup_transfers",
@@ -275,6 +277,8 @@ class ToolMetadataTests(_StateDir):
             "get_runtime_info": {},
             "get_guide": {},
             "price_history": {"route": "JFK-LHR"},
+            "combine_flights": {"legs": [{"result_id": "expired"}] * 2},
+            "get_travel_memory": {},
             "lookup_airports": {"query": "NRT", "limit": 1},
             "lookup_transfers": {"program": "aeroplan", "points": 50000},
             "plan_stay_blocks": {"roster": {"2026-12-01": ["Ana"], "2026-12-02": ["Ana"]}},
@@ -312,7 +316,11 @@ class ToolMetadataTests(_StateDir):
             results = _session_call(self.server, calls)
         for name, result in results.items():
             with self.subTest(tool=name):
-                self.assertFalse(result.is_error, _text(result))
+                if name == "combine_flights":
+                    self.assertTrue(result.is_error)
+                    self.assertIn("result_id", _error_body(result)["message"])
+                else:
+                    self.assertFalse(result.is_error, _text(result))
 
 
 @NEEDS_SDK

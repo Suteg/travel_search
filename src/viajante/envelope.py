@@ -80,6 +80,7 @@ class _Tally:
     failures: list[tuple[str, str, str]] = field(default_factory=list)  # (status, code, provider)
     empty_codes: list[tuple[str, str]] = field(default_factory=list)  # (empty_reason, code)
     scope_partial: bool = False
+    unsearched: bool = False  # outside the budget, never an observed unit
     observed: list[str] = field(default_factory=list)
     unsent: int = 0  # failures that never reached the provider (a recorded cooldown)
     # per-error (retry_after epoch seconds, retry_after_seconds as the error stated it)
@@ -221,6 +222,16 @@ def _walk(node: object, tally: _Tally, provider: str = "google") -> None:
         and coverage.get("complete") is False
     ):
         tally.scope_partial = True
+
+    if isinstance(coverage, Mapping):
+        scope = coverage.get("scope")
+        if (
+            isinstance(scope, Mapping)
+            and scope.get("kind") == "adaptive_one_way"
+            and scope.get("unsearched_queries")
+        ):
+            tally.scope_partial = True
+            tally.unsearched = True
 
     own_error = False
     shape = True
@@ -424,7 +435,7 @@ def stamp_search(payload: dict, *, now: Optional[float] = None) -> dict:
     else:
         status = "no_results"
         empty_reason = _answer_reason(
-            not_loaded=bool(tally.not_loaded),
+            not_loaded=bool(tally.not_loaded or tally.unsearched),
             provider_only=bool(tally.provider_empty and not tally.filtered_out),
         )
     if failures:

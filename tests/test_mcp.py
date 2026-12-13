@@ -1127,6 +1127,7 @@ class McpServerImportTests(unittest.TestCase):
                 "search_hidden_city",
                 "compare_awards",
                 "lookup_transfers",
+                "combine_flights",
                 "validate_itinerary",
                 "recheck_offer",
                 "plan_stay_blocks",
@@ -1134,6 +1135,7 @@ class McpServerImportTests(unittest.TestCase):
                 "verify_answer",
                 "price_history",
                 "watch_price",
+                "get_travel_memory",
                 "get_guide",
             ],
         )

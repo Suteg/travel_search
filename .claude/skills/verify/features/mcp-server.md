@@ -1,14 +1,14 @@
 # MCP server
 
 An AI client connects to `viajante-mcp` over stdio, or over opt-in loopback Streamable HTTP,
-and sees 22 tools. Every tool except `lookup_airports` returns one envelope (`status`,
+and sees 24 tools. Every tool except `lookup_airports` returns one envelope (`status`,
 `completeness`, `empty_reason`, `empty_note`, `error_code`, `retry_after`,
 `retry_after_seconds`, `observed_at`, `observed_at_basis`) beside its payload. Invalid input
 is an `isError` result whose text is the SDK prefix followed by a JSON error body.
 
 ## Sub-features
 
-- `mcp-list` covers `tools/list`: 22 tools, each with an output schema except
+- `mcp-list` covers `tools/list`: 24 tools, each with an output schema except
   `lookup_airports`.
 - `mcp-envelope` is the shared envelope on every structured result.
 - `mcp-invalid` is the result for undeclared or mistyped arguments:
@@ -36,7 +36,7 @@ Preconditions:
   `mcp-cache`.
 
 - **List, runtime, and invalid input (`mcp-list`, `mcp-runtime`, `mcp-invalid`).** Run `drive.sh "$RUN" mcp-basics python .claude/skills/verify/scripts/mcp_call.py get_runtime_info '{}' get_guide '{}' get_runtime_info '{"verbos": true}'`.
-  The `list_tools` line names 22 tools. The first call's `structured` has all nine envelope
+  The `list_tools` line names 24 tools. The first call's `structured` has all nine envelope
   keys, `status` `ok`, and `viajante_version` equal to `pyproject.toml`'s. `get_guide` has a
   `guide` string. The last call has `is_error: true` and text that starts with
   `Error executing tool get_runtime_info: {` and carries `"code": "invalid_parameter"` and

@@ -51,6 +51,7 @@ from viajante.mcp_errors import (
 )
 from viajante.mcp_guide import GUIDE, INSTRUCTIONS
 from viajante.mcp_handlers import (
+    combine_flights_tool,
     compare_awards_tool,
     get_hotel_details_tool,
     lookup_airports_tool,
@@ -74,7 +75,7 @@ from viajante.models import EmptyReason
 from viajante.orchestration import classify_failure as classify_provider_failure
 from viajante.runtime import get_runtime_info as runtime_info
 from viajante.runtime import package_version
-from viajante.watch import price_history_tool, watch_price_tool
+from viajante.watch import get_travel_memory_tool, price_history_tool, watch_price_tool
 
 _T = TypeVar("_T")
 _SEARCH_BUSY = threading.Lock()
@@ -111,7 +112,7 @@ Tools: search_flights, get_hotel_details, search_dates, search_flex, search_expl
 search_hotels, search_hotel_rooms, search_trip, search_split_tickets, lookup_airports,
 search_hidden_city, compare_awards, lookup_transfers, validate_itinerary, recheck_offer,
 plan_stay_blocks, split_stay_costs, verify_answer, price_history, watch_price,
-get_runtime_info, get_guide.
+get_runtime_info, combine_flights, get_travel_memory, get_guide.
 
 Server instructions (the full guide is the viajante://guide resource):
 
@@ -496,7 +497,7 @@ def build_server():
     global _ROOM_RATES, _ENV_DEADLINE, _DeadlineSeconds
     from mcp.server.mcpserver import MCPServer
     from mcp.types import CallToolResult, TextContent, ToolAnnotations
-    from pydantic import BaseModel, BeforeValidator, ConfigDict, StrictFloat, StrictInt
+    from pydantic import BaseModel, BeforeValidator, ConfigDict, StrictBool, StrictFloat, StrictInt
     from pydantic_core import to_json
 
     _ENV_DEADLINE = env_deadline_seconds()
@@ -588,6 +589,13 @@ def build_server():
         "deadline_seconds": _DeadlineSeconds,
         "room_rates": _ROOM_RATES,
         "balances": Optional[list],
+        "incremental": StrictBool,
+        "query_budget": Optional[StrictInt],
+        "adaptive_days": StrictInt,
+        "remember_hours": Optional[StrictInt],
+        "min_drop_percent": Optional[StrictFloat],
+        "min_connection_minutes": StrictInt,
+        "max_connection_minutes": Optional[StrictInt],
     }
 
     def tool(
@@ -713,6 +721,11 @@ def build_server():
         each one locally. exclude_basic_economy is refused. nearby_days (default 0, off)
         adds a ±N cheapest-fare grid on that search; round trips shift both dates and
         keep the trip length. The grid reuses the date calendar and does not change offers.
+        query_budget (1-31) samples public one-way routes, with adaptive_days (0-15)
+        on either side. Each distinct route and date costs one unit regardless of retries.
+        Read coverage.scope.unsearched_queries. Cannot combine with nearby_days.
+        incremental=true adds a result_id for combine_flights or a later since_result.
+        Same arguments plus since_result return a patch or a full result. See get_guide.
         A successful query carries
         price_insight when the page states a level (low, typical, or high) that matches
         its heading. That level is Google's label for the current price against its
@@ -792,8 +805,9 @@ def build_server():
         total per stay, null where it was not returned (not proof of unavailability), sorted
         by name. near is a point you name, {lat, lng}; max_distance_km needs it.
         entire_home=true asks for a house or villa; those offers carry sleeps, bedrooms and
-        beds. lodging_evidence_conflict marks contradictory room or unit labels. Full rules:
-        get_guide.
+        beds. lodging_evidence_conflict marks contradictory room or unit labels.
+        incremental=true adds a result_id. Same arguments plus since_result return a
+        patch or a full result. See get_guide.
         """
 
     @tool("Hotel room rates", search_hotel_rooms_tool, network=True)
@@ -869,6 +883,17 @@ def build_server():
     def lookup_transfers():
         """Local card-to-program transfer table. Not live award availability."""
 
+    @tool("Combine one-way flights", combine_flights_tool, network=False)
+    def combine_flights():
+        """Local. Pass legs as 2-6 ordered {result_id, query_index} objects from
+        search_flights with incremental=true. query_index is zero-based and required for
+        multi-query results. Finds up to top separate-ticket paths by total fare, within
+        the listed offers. Requires matching airports, party, currency and proven UTC
+        timing. min_connection_minutes defaults to 180, max_connection_minutes is optional.
+        Connections are unprotected. Recheck each fare and run validate_itinerary
+        before claiming compliance.
+        """
+
     @tool("Validate itinerary", validate_itinerary_tool, network=False)
     def validate_itinerary():
         """Validate selected v2 flight offers locally, without fetching. Pass legs in travel
@@ -934,7 +959,9 @@ def build_server():
         observation reports no trend. Currencies are never merged or converted, and nothing is
         forecast. route is ORIGIN-DEST; date matches a departure, return, check-in or
         check-out; location names a hotel stay. An unreadable log gives read_error and series
-        null: unknown, not empty. May run during a search.
+        null: unknown, not empty. min_drop_percent filters to series whose last
+        recorded price fell at least that percentage against drop_basis, either previous
+        or prior_low. Zero requires a strict drop. May run during a search.
         """
 
     @tool("Watch a price", watch_price_tool, network=True, writes=True)
@@ -946,8 +973,16 @@ def build_server():
         watch. With only name, run the saved search. The run records an observation even when
         the history opt-in is off. Each run bypasses the replay cache for a fresh search,
         under the one-search lock and provider cooldown. A rate-limited, failed or empty run
-        records nothing. No scheduler
+        records nothing. Pass remember_hours (1-168) on a named run to store
+        a historical quote snapshot for get_travel_memory. No scheduler
         and no notification: do not call it in a loop.
+        """
+
+    @tool("Read travel memory", get_travel_memory_tool, network=False)
+    def get_travel_memory():
+        """Local. List unexpired watch snapshots or read one by name. Historical quotes
+        carry observed_at, expires_at and provider. Never treat them as current
+        availability. Re-run the watch for fresh prices.
         """
 
     @tool("Operational guide", network=False, returns=GuideEnvelope)

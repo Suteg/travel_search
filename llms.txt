@@ -111,10 +111,19 @@ Every result (except lookup_airports) opens with an envelope: status, completene
 - split_stay_costs: local per-person split of named stay totals. No FX.
 - verify_answer: flags amounts, codes, dates, and links in a draft reply that no
   search in this process returned.
+- search_flights accepts query_budget (1–31 public one-way queries) and adaptive_days
+  (0–15 either side). Read coverage.scope.unsearched_queries for missing candidates.
+  On flights and hotels, incremental=true requests a result_id. Repeat the same
+  search with since_result for JSON Patch or a full reply. See get_guide.
+- combine_flights joins 2–6 ordered {result_id, query_index} one-way quotes locally.
+  Separate tickets are unprotected. Check original offers with validate_itinerary.
+- get_travel_memory reads historical snapshots saved by an explicit remember_hours
+  (1–168) on a named watch_price run. Check observed_at and expires_at.
 - price_history: local read of this machine's recorded observations (opt-in via
   VIAJANTE_PRICE_HISTORY=1). One series per exact query and currency: first/last/
   lowest/highest and change since previous. One observation means no trend. No
-  forecast, no currency comparison.
+  forecast, no currency comparison. min_drop_percent selects strict drops against
+  drop_basis previous or prior_low within a series.
 - watch_price: re-run one saved search_flights/search_hotels query on demand and
   report the change vs its last observation. A flight run includes that search's
   `price_insight`. No notifications, no scheduler; do

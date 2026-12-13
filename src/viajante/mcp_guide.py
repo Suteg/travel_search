@@ -4,7 +4,7 @@ from __future__ import annotations
 
 # Sent on every connection, so it carries only the rules a model must not miss.
 INSTRUCTIONS = """\
-viajante returns raw provider evidence. recommendation labels are roles, not a verdict.
+viajante returns evidence. recommendation labels are roles, not a verdict.
 Read viajante://guide (or get_guide) before a multi-step plan.
 
 Read the envelope first: every tool except lookup_airports puts status, completeness,
@@ -31,7 +31,8 @@ search_dates is the cheapest week, search_flex is +/-N around a named date, sear
 is destination triage. max_stops is 0, 1 or 2.
 recheck_offer re-checks a finalist with one fresh search; check_failed means the check did not run,
 never that the offer is gone.
-Also search_split_tickets: separate tickets, so a missed connection is not protected. See the guide.
+Also search_split_tickets and combine_flights. Separate tickets are unprotected.
+get_travel_memory holds historical quotes only.
 """
 
 GUIDE = r"""# viajante MCP guide
@@ -70,6 +71,7 @@ Tools: search_flights, search_dates, search_flex, search_explore,
 search_hotels, search_hotel_rooms, search_trip, lookup_airports, search_hidden_city,
 compare_awards, lookup_transfers, validate_itinerary, plan_stay_blocks,
 split_stay_costs, verify_answer, get_runtime_info.
+Also combine_flights and get_travel_memory, both local reads that may run during a search.
 Also search_split_tickets (see Split tickets), a search that takes the one-search lock.
 Also recheck_offer, a search that takes the one-search lock (see Re-checking an offer).
 Also get_guide, which returns this guide (the same text as the viajante://guide resource).
@@ -112,6 +114,29 @@ Pass deadline_seconds on those calls so finished
 days come back early
 instead of waiting out the whole window. Unfinished days carry error code deadline
 and empty_reason not_loaded; finished days keep the prices that arrived.
+
+## Bounded searches, changes and local combinations
+
+search_flights query_budget (1-31) allocates public one-way route/date queries after airport
+expansion. adaptive_days (0-15 on either side) requires that budget. No nearby_days, detail or
+packages. The first wave covers destinations then airport pairs. Follow-ups visit nearby dates
+in order of observed seed fares. Retries can add requests. Up to 1024 candidates are allowed.
+Read coverage.scope.unsearched_queries as not_loaded. An incomplete sample proves no optimum.
+
+For search_flights and search_hotels, incremental=true adds result_id on cacheable success.
+Repeat the same search with since_result set to that ID. A cached empty patch means the same
+snapshot, with no fresh shop. If patch is present, match base_result_id to the stored document,
+apply JSON Patch in order and replace cached and result_id from the reply. Otherwise use the
+full reply. IDs require the same process and one of the last 20 evidence slots. After expiry
+or restart, request another full baseline. Never apply a patch to a different result.
+
+combine_flights reads 2-6 ordered legs locally. Each leg is {result_id, query_index} from
+search_flights. Use a zero-based query_index when multiple queries were returned. Only priced
+one-ways with matching airport, party and currency and proven UTC times qualify. Up to 100 offers
+per leg. min_connection_minutes defaults to 180, max_connection_minutes is optional. top (1-50)
+defaults to 5. Match parts by offer_index and evidence_id. Paths are limited to these offers.
+Separate tickets are unprotected. Recheck each fare and run validate_itinerary on original
+offers before claiming compliance.
 
 ## The result envelope
 
@@ -392,6 +417,17 @@ sends no notification and schedules nothing: do not call it in a loop, because G
 Saving under an existing name replaces that watch, and kind is flight or hotel as in price_history.
 If the saved watches file cannot be read, the list is watches null with status failed, completeness
 blocked and error_code watches_unreadable (never an empty list), and saving or removing refuses.
+
+price_history min_drop_percent (0-100) selects actual decreases. drop_basis previous compares
+the newest observation to its predecessor. prior_low compares to the lowest earlier observation.
+The comparison uses the full retained series before limit. Zero requires a strict drop.
+
+watch_price remember_hours (1-168) opts this run into a single historical snapshot per watch
+after a complete fresh search and successful recording. Check remembered. get_travel_memory()
+lists unexpired snapshots and get_travel_memory(name) reads one locally. Check observed_at
+and expires_at even after a failed refresh. These quotes never prove current availability.
+Expiry hides quotes immediately. A later watch-file write prunes them. Removing or replacing
+the watch deletes its snapshot. Clearing price history affects the separate log only.
 
 ## Hotels and stays
 

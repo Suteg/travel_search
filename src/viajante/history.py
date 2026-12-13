@@ -493,13 +493,58 @@ def select(
     ]
 
 
-def series(rows: Sequence[Mapping[str, Any]], *, limit: int = DEFAULT_OBSERVATION_LIMIT) -> list:
+def _drop(group: Sequence[Mapping[str, Any]], minimum: float, basis: str) -> Optional[dict]:
+    """Compare exact stored amounts before rounding a display percentage."""
+    if len(group) < 2:
+        return None
+    latest = group[-1]
+    reference = (
+        group[-2] if basis == "previous" else min(group[:-1], key=lambda row: row["cheapest"])
+    )
+    before, after = (Decimal(str(item["cheapest"])) for item in (reference, latest))
+    if after >= before or (before - after) * 100 < before * Decimal(str(minimum)):
+        return None
+
+    def point(row: Mapping[str, Any]) -> dict:
+        return {
+            key: row.get(key)
+            for key in (
+                "id",
+                "observed_at",
+                "cheapest",
+                "cheapest_label",
+                "provider",
+                "fetch_backend",
+            )
+        }
+
+    return {
+        "basis": basis,
+        "reference": point(reference),
+        "current": point(latest),
+        "price_change": float(after - before),
+        "drop_percent": float((before - after) * 100 / before),
+    }
+
+
+def series(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    limit: int = DEFAULT_OBSERVATION_LIMIT,
+    min_drop_percent: Optional[float] = None,
+    drop_basis: str = "previous",
+) -> list:
     """Group by query and currency. Different currencies never share a series."""
     groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
     for row in sorted(rows, key=lambda row: row["observed_at"]):
         groups.setdefault((row["query_key"], row["currency"]), []).append(row)
     out = []
     for (key, currency), group in groups.items():
+        drop = None
+        if min_drop_percent is not None:
+            drop = _drop(group, min_drop_percent, drop_basis)
+            if drop is None:
+                continue
         shown = group[-limit:]
         out.append(
             {
@@ -513,6 +558,7 @@ def series(rows: Sequence[Mapping[str, Any]], *, limit: int = DEFAULT_OBSERVATIO
                 ],
                 "observations_omitted": len(group) - len(shown),
                 "trend": trend(group),
+                **({"drop": drop} if drop is not None else {}),
             }
         )
     return sorted(out, key=lambda item: item["trend"]["last_seen"]["observed_at"], reverse=True)
@@ -527,12 +573,24 @@ def price_history(
     location: Optional[str] = None,
     currency: Optional[str] = None,
     limit: int = DEFAULT_OBSERVATION_LIMIT,
+    min_drop_percent: Optional[float] = None,
+    drop_basis: str = "previous",
 ) -> dict:
     """Recorded observations and per-series facts. Local read; sends no request."""
     if kind not in (None, "flight", "hotel"):
         raise ValueError("kind must be flight or hotel")
     if limit < 1:
         raise ValueError("limit must be at least 1")
+    if min_drop_percent is not None and (
+        isinstance(min_drop_percent, bool)
+        or not isinstance(min_drop_percent, (int, float))
+        or not 0 <= min_drop_percent <= 100
+    ):
+        raise ValueError("min_drop_percent must be a number from 0 to 100")
+    if drop_basis not in ("previous", "prior_low"):
+        raise ValueError("drop_basis must be previous or prior_low")
+    if drop_basis != "previous" and min_drop_percent is None:
+        raise ValueError("drop_basis requires min_drop_percent")
     global _last_series
     read_error: Optional[str] = None
     enabled = recording_enabled()
@@ -550,6 +608,8 @@ def price_history(
                 location,
                 currency,
                 limit,
+                min_drop_percent,
+                drop_basis,
                 enabled,
             )
             cached = _last_series
@@ -572,8 +632,12 @@ def price_history(
         "schema_version": SCHEMA_VERSION,
         "recording_enabled": enabled,
         "stored_entries": None if read_error is not None else len(stored),
-        "series": None if read_error is not None else series(matched, limit=limit),
+        "series": None
+        if read_error is not None
+        else series(matched, limit=limit, min_drop_percent=min_drop_percent, drop_basis=drop_basis),
     }
+    if min_drop_percent is not None:
+        payload["drop_filter"] = {"min_drop_percent": min_drop_percent, "basis": drop_basis}
     if read_error is not None:
         payload["read_error"] = read_error
         payload["note"] = (

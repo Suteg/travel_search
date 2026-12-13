@@ -90,6 +90,10 @@
       "description": "Look up point transfers"
     },
     {
+      "name": "combine_flights",
+      "description": "Combine one-way flights"
+    },
+    {
       "name": "validate_itinerary",
       "description": "Validate itinerary"
     },
@@ -116,6 +120,10 @@
     {
       "name": "watch_price",
       "description": "Watch a price"
+    },
+    {
+      "name": "get_travel_memory",
+      "description": "Read travel memory"
     },
     {
       "name": "get_runtime_info",

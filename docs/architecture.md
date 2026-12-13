@@ -46,7 +46,7 @@ One library, three ways in:
 
 | Surface | Entry | Notes |
 | --- | --- | --- |
-| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 22 tools. |
+| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 24 tools. |
 | CLI | `viajante <cmd>` → `cli.py` | Same searches, human tables, `--save` JSON. |
 | Library | names in `viajante.__all__`, including `get_flights` | `search_hotels` defaults to Booking. `search_hotel_rooms` and `search_split_tickets` are not package-level imports. |
 
@@ -73,6 +73,8 @@ One library, three ways in:
 | `verify_answer` | — | Local check of a draft reply against the search ledger. |
 | `price_history` | `history` | Local read of the opt-in observation log: per-query, per-currency facts. |
 | `watch_price` | `watch` | Re-run one saved flight/hotel search on demand; change vs the last observation. |
+| `combine_flights` | — | Exact top-k unprotected paths through ledger-backed one-way offers. |
+| `get_travel_memory` | — | Local read of unexpired historical watch snapshots. |
 | `get_guide` | — | The long operational guide (also the `viajante://guide` resource). |
 
 The room-rate helper is in `viajante.skiplagged_hotels`; local stay arithmetic
@@ -87,6 +89,29 @@ and share the original snapshot, but callers receive independent copies. The fir
 claim check or offer lookup builds its index on the snapshot. Only the last 20
 ledger slots count as evidence, even when a replay entry outlives its slot.
 `watch_price` and `recheck_offer` bypass this replay cache for fresh searches.
+
+Opt-in `incremental` flight and hotel searches attach an opaque ID and a
+digest of the replay key to that same snapshot. A `since_result` call must
+match both the tool and the digest before any provider work. An unchanged
+replay needs no copy of the offer tree. A fresh comparison uses JSON Patch
+with a full document fallback above 512 operations or when the patch costs
+at least as many bytes. The ledger always retains the full evidence.
+
+`adaptive.py` allocates up to two waves on the same public client. The
+logical query budget limits sampled airport/date pairs. The transport still
+controls concurrency, retries and cooldowns. Unallocated candidates stay
+outside the observed row count. The first wave supplies all price signals.
+
+`combinations.py` joins ledger-backed tickets at identical airports in UTC.
+For a fixed last ticket, every prefix has the same possible continuations,
+so keeping the cheapest k prefixes preserves the global top k. Count every
+prefix separately. A sorted arrival index lets departures with the same
+connection window share the count and prefix merge.
+
+`travel_memory.py` projects a complete watch run onto an allowlist and links
+it to recorded observation IDs. A locked comparison of the saved watch
+prevents an in-flight run from overwriting a changed watch. The historical
+snapshot stays outside the live evidence ledger and the replay cache.
 
 Loopback HTTP passes `transport_security` to `run()` explicitly, so the allowed Host and Origin
 list is viajante's and does not depend on the SDK default. The server has no authentication

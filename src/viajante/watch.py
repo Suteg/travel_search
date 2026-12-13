@@ -14,7 +14,14 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional
 
-from viajante.control import SearchControl, active, current_control, validate_deadline_seconds
+from viajante import travel_memory
+from viajante.control import (
+    SearchControl,
+    active,
+    check_cancelled,
+    current_control,
+    validate_deadline_seconds,
+)
 from viajante.envelope import ENVELOPE_KEYS, stamp_local
 from viajante.evidence import record
 from viajante.history import (
@@ -33,7 +40,7 @@ from viajante.storage import (
     exclusive_lock,
     read_failure_reason,
     read_optional_bytes,
-    write_json_atomic,
+    write_bytes_atomic,
 )
 
 WATCHES_FILE = "price-watches.json"
@@ -66,7 +73,8 @@ def _load() -> dict[str, dict]:
     watches = data.get("watches") if isinstance(data, dict) else None
     if not isinstance(watches, dict) or not all(
         isinstance(spec, dict)
-        and spec.get("kind") in _TOOLS
+        and isinstance(spec.get("kind"), str)
+        and spec["kind"] in _TOOLS
         and isinstance(spec.get("params"), dict)
         for spec in watches.values()
     ):
@@ -75,14 +83,66 @@ def _load() -> dict[str, dict]:
 
 
 def _store(watches: Mapping[str, dict]) -> None:
-    write_json_atomic(
-        {"schema_version": SCHEMA_VERSION, "watches": dict(watches)},
-        _path(),
-    )
+    # Reads never write. Physical expiry happens on the next watch-file update.
+    for spec in watches.values():
+        if "memory" in spec and travel_memory.expired(spec["memory"]):
+            del spec["memory"]
+    data = {"schema_version": SCHEMA_VERSION, "watches": dict(watches)}
+    write_bytes_atomic(travel_memory.encode(data), _path())
 
 
 def list_watches() -> list[dict]:
-    return [{"name": name, **spec} for name, spec in sorted(_load().items())]
+    return [
+        {"name": name, **{k: v for k, v in spec.items() if k != "memory"}}
+        for name, spec in sorted(_load().items())
+    ]
+
+
+def get_travel_memory_tool(name: Optional[str] = None) -> dict:
+    """A local read. Historical snapshots never enter the current search ledger."""
+    try:
+        watches = _load()
+        if name is None:
+            rows = [
+                {
+                    "name": key,
+                    **{
+                        field: spec["memory"][field]
+                        for field in ("observed_at", "expires_at", "kind", "currency")
+                    },
+                }
+                for key, spec in sorted(watches.items())
+                if "memory" in spec and not travel_memory.expired(spec["memory"])
+            ]
+            return stamp_local({"memories": rows})
+        if not _NAME.fullmatch(name):
+            raise ValueError("name must be a watch name")
+        spec = watches.get(name, {})
+        item = spec.get("memory")
+        state = "missing"
+        if "memory" in spec:
+            state = "expired" if travel_memory.expired(item) else "stored"
+        return stamp_local(
+            {"name": name, "state": state, "memory": item if state == "stored" else None}
+        )
+    except UnreadableStateError as exc:
+        return stamp_local(
+            {"read_error": exc.reason, "memories" if name is None else "memory": None},
+            status="failed",
+            completeness="blocked",
+            error_code="watches_unreadable",
+        )
+
+
+def _remember(name: str, spec: dict, snapshot: dict) -> bool:
+    with exclusive_lock(_path()):
+        watches = _load()
+        if watches.get(name) != spec:
+            return False
+        check_cancelled()
+        watches[name]["memory"] = snapshot
+        _store(watches)
+        return "memory" in watches[name]
 
 
 def remove_watch(name: str) -> bool:
@@ -100,6 +160,8 @@ def save_watch(name: str, kind: str, params: Mapping[str, Any]) -> dict:
         raise ValueError("watch name must be 1-64 letters, digits, '.', '_' or '-'")
     if kind not in _TOOLS:
         raise ValueError("kind must be flight or hotel")
+    if "since_result" in params or "incremental" in params:
+        raise ValueError("watch params cannot include since_result or incremental")
     if "proxy" in params:
         raise ValueError("params.proxy is not stored in a watch; it may carry credentials")
     try:
@@ -155,11 +217,22 @@ def watch_price_tool(
     *,
     kind: Optional[str] = None,
     params: Optional[Mapping[str, Any]] = None,
+    remember_hours: Optional[int] = None,
 ) -> dict:
     """List watches (no name), save one (kind + params), or re-run one and report change.
 
     ``kind`` is ``flight`` or ``hotel``, as in price_history.
     """
+    if remember_hours is not None:
+        if (
+            name is None
+            or type(remember_hours) is not int
+            or not 1 <= remember_hours <= travel_memory.MAX_HOURS
+        ):
+            raise ValueError(
+                "remember_hours requires a named watch and an integer "
+                f"from 1 to {travel_memory.MAX_HOURS}"
+            )
     if name is None:
         try:
             return stamp_local({"watches": list_watches()})
@@ -241,7 +314,25 @@ def watch_price_tool(
         out["note"] = (
             f"recording failed: {written.errors[0]}. The observed price is shown but not stored."
         )
-    return record(out)  # type: ignore[return-value]
+    if remember_hours is not None:
+        out["remembered"] = False
+        if not read_error and not written.errors:
+            snapshot = travel_memory.from_watch(
+                spec["kind"], payload, remember_hours, written.entries
+            )
+            if snapshot is not None:
+                try:
+                    if _remember(name, spec, snapshot):
+                        out.update(remembered=True, expires_at=snapshot["expires_at"])
+                    else:
+                        out["memory_error"] = "watch_changed"
+                except OSError:
+                    out["memory_error"] = "memory_write_failed"
+            elif written.entries:
+                out["memory_error"] = "snapshot_ineligible"
+            if "memory_error" in out and out["status"] == "ok":
+                out["completeness"] = "partial"
+    return record(out, cancelled=check_cancelled)  # type: ignore[return-value]
 
 
 def price_history_tool(
@@ -253,6 +344,8 @@ def price_history_tool(
     location: Optional[str] = None,
     currency: Optional[str] = None,
     limit: int = DEFAULT_OBSERVATION_LIMIT,
+    min_drop_percent: Optional[float] = None,
+    drop_basis: str = "previous",
 ) -> dict:
     payload = price_history(
         kind=kind,
@@ -262,6 +355,8 @@ def price_history_tool(
         location=location,
         currency=currency,
         limit=limit,
+        min_drop_percent=min_drop_percent,
+        drop_basis=drop_basis,
     )
     if payload.get("read_error") is None:
         stamp_local(payload)
