@@ -1,0 +1,72 @@
+## Where to edit
+
+- `tfs` bytes, cabin, or occupancy in the Google Flights URL: `src/viajante/tfs.py`
+- Public Google Flights `ds:1` page decode: `src/viajante/google_flights_page.py`
+- Public Flights page GETs and selected round-trip return pages: `src/viajante/google_flights_public.py`
+- Public Explore catalog Chromium run (the page's own catalog request, captured): `src/viajante/google_flights_explore_browser.py`; its gate and failure rules stay in `google_flights_public.py`
+- Public sweep GET concurrency: `src/viajante/sweep_config.py`
+- Shared shopping-data decode (`parse_shopping_data`; `parse_shopping_body` is for the `wrb.fr` bench corpus only; no shopping RPC is encoded or sent): `src/viajante/google_flights_rpc.py`
+- Google CSS, consent, empty vs markup, sweep HTTP client: `src/viajante/google_flights.py`; browser detail source and its CSS card parser: `src/viajante/google_flights_detail.py`
+- Reject-only Google consent cookies kept across CLI processes (`google-consent.json`): `src/viajante/consent.py`
+- Route specs, metro and nearby expand, trip include/exclude: `src/viajante/flight_routes.py`
+- Flight post-filters (clocks, layover, via, overnight, bag requirements): `src/viajante/flight_filters.py`
+- Google-side one-way options (superset bounds, the echo each needs): `src/viajante/flight_provider.py`; echo checks: `_verify_provider_echo` in `src/viajante/google_flights_public.py`
+- Offer normalization, LCC buffer, flight ranking, per-query recommendation: `src/viajante/flight_offers.py`
+- Google refusals the public page cannot verify (`GoogleFlightsUnsupported`, capability preflight, leg match) shared by the public and detail transports: `src/viajante/google_capabilities.py`
+- Flight evidence stamps (Google Flights URLs, offer evidence): `src/viajante/flight_evidence.py`
+- Round-trip / multi-city next-leg completion and package filters: `src/viajante/flight_packages.py`
+- Search loop, `search_flights`, or `get_flights`: `src/viajante/flights.py`; Google failure classification: `src/viajante/google_flights_public.py` (`classify_failure`)
+- Per-query `recommendation` algorithm (requirements, relaxation, score, shortlist): `src/viajante/recommend.py`; its output types and JSON: `src/viajante/models_flights.py`
+- Booking URL, chips, or DOM cards: `src/viajante/booking.py`
+- Hotel evidence filters or ranking: `src/viajante/hotels.py`
+- Google Hotels HTTP shortlist: `src/viajante/google_hotels.py`, `src/viajante/google_hotels_rpc.py`
+- Google Hotels navigation context: `src/viajante/google_hotels_url.py`
+- Executing package diagnostics: `src/viajante/runtime.py`
+- Delays, the attempt budget, retry classification and the shared retry driver (`run_attempts`): `src/viajante/orchestration.py`
+- Shared provider cooldown state: `src/viajante/ratelimit.py`
+- Chromium session: `src/viajante/browser.py`
+- `--save` or the state directory: `src/viajante/storage.py`
+- Flags: `src/viajante/cli.py`; printed tables and exit codes: `src/viajante/cli_report.py`
+- `viajante feedback` (a prefilled GitHub issue link; no network call): `src/viajante/feedback.py`
+- Stdio / local HTTP MCP tools: `src/viajante/mcp_server.py` (descriptions, client-type overrides), `src/viajante/mcp_handlers.py` (parameters and defaults; the client schema is derived from these signatures)
+- MCP Apps results view for `search_flights` and `search_hotels` (`ui://viajante/results.html`): `src/viajante/app.html`; its wiring is in `mcp_server.py`
+- MCP incremental replies and ledger-backed flight combinations: `src/viajante/incremental.py`, `src/viajante/combinations.py`
+- Public one-way query budgets: `src/viajante/adaptive.py`
+- Historical watch snapshots: `src/viajante/travel_memory.py`
+- MCP result envelope: `src/viajante/envelope.py`
+- MCP task index, templates and tool suggestions: `src/viajante/mcp_catalog.py`. Input hints and nested schemas: `src/viajante/mcp_schema.py`.
+- MCP input-error JSON body: `src/viajante/mcp_errors.py`
+- MCP server instructions and the `viajante://guide` text: `src/viajante/mcp_guide.py`
+- Low-cost carrier list (partial): `src/viajante/flight_offers.py` (`LOW_COST_NAMES`)
+- Claude Desktop extension (`.mcpb`, a uv bundle that installs the PyPI release): `mcpb/`; built after PyPI by the publish workflow
+- Claude Code plugin and marketplace: `.claude-plugin/marketplace.json`, `integrations/claude-code/` (its skill is a byte copy of the Hermes one)
+- Container image for stdio clients and the Docker MCP Catalog: `Dockerfile`
+- Per-agent setup pages (served at viajante.felipebasurto.com/agents/): edit `landing/agents/prompts.json`, then run `python3 scripts/build_agent_pages.py`; `guide.txt` and `troubleshooting.txt` are hand-written. Per-client snippets in `docs/clients.md`; the landing picker only links to the pages
+  and copies a short pointer, so do not put install text back in `landing/index.html`.
+- Recipes for pairing with other MCP servers (documented, never built in): `docs/composition.md`
+- Airline aliases and alliance tfs carrier codes: `src/viajante/carriers.py`
+- Offline keep-or-revert bench: `src/viajante/bench.py`
+- Bench baseline: `bench-baseline.json` (update only when a human merges a win)
+- Owned parse corpus: `tests/bench/`
+- Domain types or JSON keys: `src/viajante/models_common.py` (shared primitives, errors, evidence, coverage, the max-stops rule), `models_flights.py` (flight types and recommendation output), `models_split.py`, `models_dates_explore.py`, `models_hotels.py`, `models_trip.py`, `models_hidden_city.py`, `models_awards.py`, `models_stays.py`, `models_validation.py`; `models.py` only re-exports them
+- Same-route median from requested priced days: `src/viajante/typical.py`
+- Raw card text to numbers/enums: `src/viajante/parsers.py`
+- Offline IATA lookup and metro groups: `src/viajante/airports.py`
+- Origin-country cash currency for Google `curr` (no FX): `src/viajante/quote.py`
+- Cheapest-per-day window and flex window: `src/viajante/dates.py`
+- Explore destinations from an origin: `src/viajante/explore.py`
+- Owned trip total (flight fare + hotel stay): `src/viajante/trip.py`
+- Opt-in split tickets (search loop): `src/viajante/split.py`; split domain types and JSON: `src/viajante/models_split.py`; named split filters: `src/viajante/split_filters.py`
+- Opt-in Skiplagged MCP (not Google mix-in): `src/viajante/skiplagged.py`; captured responses: `tests/fixtures/skiplagged/`
+- Skiplagged hotel search and room rates: `src/viajante/skiplagged_hotels.py`
+- Local award CPP, transfer table, imported offers: `src/viajante/points.py`
+- Offline evidence-bound itinerary validation and UTC civil-time resolution: `src/viajante/validate.py`, `src/viajante/temporal.py`
+- Hotel finalist snapshot and separate room quote: `src/viajante/details.py`
+- Fresh re-check of an earlier flight offer: `src/viajante/recheck.py`
+- Offline stay blocks and per-person cost split: `src/viajante/stays.py`
+- MCP evidence ledger and `verify_answer`: `src/viajante/evidence.py`
+- Opt-in observation log, per-query trend, recording hooks: `src/viajante/history.py`
+- Saved on-demand `watch` and the `price_history` / `watch_price` tool bodies: `src/viajante/watch.py`; their CLI: `src/viajante/history_cli.py`
+- Search control (cancel, deadline, progress): `src/viajante/control.py`
+- Repo junk cleaner: `scripts/clean-repo.py`
+- Weekly live canary (two real searches, never gates a pull request): `scripts/canary.py`, `.github/workflows/canary.yml`
