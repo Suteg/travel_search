@@ -1233,6 +1233,7 @@ class SplitMcpTests(unittest.TestCase):
             error=SearchError(SearchErrorCode.FETCH_FAILED, "boom", timeout=True),
         )
         payload, _split = self._call(ROUTE, FakeSearch(table), via="LAX")
+        self.assertEqual(payload["coverage"]["stopping_reason"], "partial_results")
         self.assertEqual(
             (payload["status"], payload["completeness"], payload["error_code"]),
             ("timeout", "partial", "fetch_failed"),

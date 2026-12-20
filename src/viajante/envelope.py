@@ -54,9 +54,7 @@ EMPTY_NOTES = {
         "Filters removed every row the provider returned. Retry with fewer filters. "
         "Availability is not disproved."
     ),
-    "not_loaded": (
-        "The search did not complete, so availability is unknown. Don't search again until then."
-    ),
+    "not_loaded": ("The search did not complete, so availability is unknown."),
 }
 _RPC_NEXT = (
     "This often happens on a shared cloud IP. It works better on your own computer, "
@@ -332,8 +330,7 @@ def empty_note_text(
         extras.append("Wait 15-30 minutes.")
     if rpc_pause:
         extras.append(_RPC_NEXT)
-    head, marker, tail = base.partition(" Don't search again")
-    return f"{head} {' '.join(extras)}{marker}{tail}"
+    return f"{base} {' '.join(extras)} Don't search again until then."
 
 
 def dates_gap_note(
@@ -389,9 +386,8 @@ def _completeness_note(
         wait = " Wait 15-30 minutes."
     hosted = f" {_RPC_NEXT}" if rpc else ""
     if completeness == "blocked":
-        return (
-            "This search did not finish, so availability is unknown."
-            f"{wait}{hosted} Don't start another search until then."
+        return f"This search did not finish, so availability is unknown.{wait}{hosted}" + (
+            " Don't start another search until then." if wait else ""
         )
     return (
         "This result is incomplete. What is shown is only what loaded; "

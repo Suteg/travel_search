@@ -622,6 +622,8 @@ def search_split_tickets(
         row["status"] == "error" and row["error"]["code"] == "no_results"  # type: ignore[index]
         for row in legs
     )
+    if stopping == "completed_scope" and leg_total > ok + empty:
+        stopping = "partial_results"
     coverage = SearchCoverage(
         scope={
             "kind": "split_tickets",

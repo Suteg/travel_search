@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional, Protocol, Sequence, Tuple, TypeVar, 
 from viajante.airports import metro_members
 from viajante.control import SearchDeadline, checkpoint, controlled
 from viajante.envelope import dates_gap_note
-from viajante.flight_evidence import _stamp_offer_evidence
+from viajante.flight_evidence import _offer_search_url, _stamp_offer_evidence
 from viajante.flight_filters import OfferFilters, owned_clock, parse_code_list, parse_offer_filters
 from viajante.flight_offers import (
     FlightSort,
@@ -355,7 +355,10 @@ def _stamp_offer_urls(
     retrieved_at: datetime,
 ) -> Tuple[FlightOffer, ...]:
     query_url = google_flights_url(trip, currency=currency, country=country)
-    stamped = tuple(replace(offer, google_flights_url=query_url) for offer in offers)
+    stamped = tuple(
+        replace(offer, google_flights_url=_offer_search_url(trip, offer, query_url))
+        for offer in offers
+    )
     result = _stamp_offer_evidence(
         QuerySuccess(
             query=trip,

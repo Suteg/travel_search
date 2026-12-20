@@ -256,6 +256,21 @@ class PublicFlightsSourceTests(unittest.TestCase):
             with self.subTest(query=query):
                 validate_capabilities(query)
 
+    def test_offer_link_preserves_query_and_selects_only_proven_outbound(self):
+        from viajante.flight_evidence import _offer_search_url
+        from viajante.google_flights import google_flights_url
+        from viajante.tfs import encode_tfs_selected_outbound
+
+        trip = RoundTrip("HAN", "SIN", OUT, BACK, adults=2)
+        url = google_flights_url(trip, currency="EUR", country="ES")
+        offer = _round_trip_card(OUT, (BACK - OUT).days)
+        expected = parse_qs(urlparse(url).query)
+        expected["tfs"] = [encode_tfs_selected_outbound(trip, offer.legs[0])]
+        self.assertEqual(parse_qs(urlparse(_offer_search_url(trip, offer, url)).query), expected)
+        self.assertEqual(
+            _offer_search_url(trip, _card("HAN", "SIN", OUT, "08:00", "TA101", "€100"), url), url
+        )
+
     def test_round_trip_replaces_outbound_package_reference_with_provider_total(self) -> None:
         source = _source()
         query = RoundTrip("HAN", "SIN", OUT, BACK, adults=2, max_stops=0)
@@ -402,6 +417,19 @@ if __name__ == "__main__":
 
 
 class PublicContextTests(unittest.TestCase):
+    def test_blank_airports_do_not_prove_an_empty_route(self):
+        html = (
+            _context()
+            + '<input aria-label="Where from? " value=""><input aria-label="Where to? " value="">'
+            + "<script class='ds:1'>AF_initDataCallback({key:'ds:1',data:[[],[]]});</script>"
+        )
+        with self.assertRaisesRegex(GoogleFlightsMarkupError, "both airports blank"):
+            _source()._parse_response(
+                SweepHttpResponse(200, html),
+                "https://www.google.com/travel/flights/search",
+                FlightQuery("HAN", "SIN", OUT, adults=2),
+            )
+
     def test_context_requires_exact_currency_party_and_cabin(self):
         source = _source()
         query = FlightQuery("HAN", "SIN", OUT, adults=2, max_stops=0)
@@ -416,6 +444,16 @@ class PublicContextTests(unittest.TestCase):
         ):
             with self.subTest(html=html), self.assertRaisesRegex(Exception, "did not echo"):
                 source._verify_context(html, query)
+
+    def test_currency_control_must_be_unambiguous(self):
+        query = FlightQuery("HAN", "SIN", OUT, adults=2)
+        html = _context().replace(
+            '<button aria-label="Currency EUR"></button>',
+            '<div role="button" aria-label=" Currency   EUR "></div>',
+        )
+        _source()._verify_context(html, query)
+        with self.assertRaisesRegex(GoogleFlightsMarkupError, "currency"):
+            _source()._verify_context(html + '<button aria-label="Currency USD"></button>', query)
 
     def test_carrier_request_requires_airlines_chip_echo(self):
         source = _source()
@@ -558,6 +596,12 @@ class PublicContextTests(unittest.TestCase):
 
 
 class PublicErrorFrameTests(unittest.TestCase):
+    def test_error_frame_without_currency_controls_retains_provider_status(self):
+        response = SweepHttpResponse(200, _ds1_error_frame(13), "https://www.google.com/travel")
+        with self.assertRaises(GoogleFlightsBlocked) as caught:
+            _source()._parse_response(response, response.url, FlightQuery("HAN", "SIN", OUT))
+        self.assertEqual(caught.exception.diagnostics["rpc_status"], 13)
+
     def test_error_frame_page_is_blocked_not_markup_drift(self):
         source = _source()
         response = SweepHttpResponse(
@@ -956,6 +1000,18 @@ class SweepPolicyPinTests(unittest.TestCase):
         def get_many(self, urls, *, timeout):
             self.batches += 1
             return [self.get(url, timeout=timeout) for url in urls]
+
+    def test_sync_page_replays_once_without_misreporting_currency(self) -> None:
+        sync = SweepHttpResponse(200, "<html></html>", "https://www.google.com/sgsync")
+        client = self._Pages(lambda _: sync)
+        source = PublicGoogleFlightsHttpSource(currency="EUR", client=client, sleep=lambda _: None)
+        with self.assertRaisesRegex(GoogleFlightsMarkupError, "sync page") as ctx:
+            source.fetch(self.QUERY)
+        self.assertEqual(client.gets, 2)
+        self.assertEqual(ctx.exception.diagnostics["attempts"], 2)
+        client = self._Pages(lambda _: sync)
+        pages, _ = source._get_pages(client, ["https://www.google.com/travel/flights"])
+        self.assertEqual((client.gets, pages[0].attempts), (2, 2))
 
     def test_a_consent_wall_is_one_attempt_on_both_paths(self) -> None:
         consent = "https://consent.google.com/m?continue=https://www.google.com/travel"

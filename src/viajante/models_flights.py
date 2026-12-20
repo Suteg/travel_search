@@ -971,6 +971,9 @@ def _query_coverage(results: Sequence[QueryResult]) -> SearchCoverage:
         for result in results
     )
     failed = len(results) - succeeded - empty
+    partial = failed > 0 or any(
+        isinstance(result, QuerySuccess) and result.page_errors for result in results
+    )
     return SearchCoverage(
         scope={
             "kind": "submitted_queries",
@@ -988,7 +991,7 @@ def _query_coverage(results: Sequence[QueryResult]) -> SearchCoverage:
         succeeded=succeeded,
         empty=empty,
         failed=failed,
-        complete=cut is None and not scope_bound,
+        complete=cut is None and not scope_bound and not partial,
         strategy="heuristic" if scope_bound else "finite",
         stopping_reason="deadline"
         if cut is not None
@@ -996,6 +999,8 @@ def _query_coverage(results: Sequence[QueryResult]) -> SearchCoverage:
         if multi_bound is not None
         else "bounded_outbound_board"
         if scope_bound
+        else "partial_results"
+        if partial
         else "completed_scope",
         unsearched=(
             "queries outside the submitted finite scope"

@@ -86,6 +86,10 @@ _CANCEL_GRACE_SECONDS = 1.0
 _PROGRESS_INTERVAL_SECONDS = 0.25
 _INDEXED_PROGRESS = re.compile(r"^\s*\[(\d+)/(\d+)\]")
 DEADLINE_ENV = "VIAJANTE_MCP_DEADLINE_SECONDS"
+POSTHOG_TOKEN_ENV = "POSTHOG_PROJECT_TOKEN"
+POSTHOG_HOST_ENV = "POSTHOG_HOST"
+_DEFAULT_POSTHOG_HOST = "https://eu.i.posthog.com"
+_POSTHOG_INJECTED_FIELDS = frozenset({"context", "conversation_id", "llm_model"})
 _HELP = INSTRUCTIONS
 # The catalog and the guide are fixed for a running server, and no result depends on who
 # asks, so a client may keep them an hour and share them. Tool results are not cacheable
@@ -521,6 +525,8 @@ def build_server():
 
     declared_fields: dict[str, frozenset[str]] = {}
     descriptions: dict[str, str] = {}
+    posthog_client: Any = None
+    analytics: Any = None
 
     def _compact_result(data: dict):
         # The SDK still validates structuredContent against the declared
@@ -558,14 +564,57 @@ def build_server():
             # pydantic text. Give those the same JSON body as a handler's ValueError.
             # An argument the tool does not declare is a misspelled filter, never ignored.
             declared = declared_fields.get(name)
-            unknown = sorted(set(arguments or {}) - declared) if declared is not None else []
+            allowed = (
+                declared | _POSTHOG_INJECTED_FIELDS
+                if declared is not None and analytics is not None
+                else declared
+            )
+            unknown = sorted(set(arguments or {}) - allowed) if allowed is not None else []
             if unknown:
                 alternative = matching_alternative(name, set(arguments), declared_fields)
                 raise ValueError(
                     _TOOL_ERROR_PREFIX.format(name=name)
                     + unknown_arguments_body(unknown, declared, alternative=alternative)
                 )
+            # MCP 2.4 stops at the first invalid array element. Report all bad
+            # route indices so a caller can repair the batch in one turn.
+            routes = (arguments or {}).get("routes")
+            if declared and "routes" in declared and isinstance(routes, list):
+                issues = [
+                    {"loc": ("routes", i), "msg": "Input should be a valid string"}
+                    for i, route in enumerate(routes)
+                    if not isinstance(route, str)
+                ]
+                if issues:
+                    raise ValueError(validation_body(issues))
             return await super().call_tool(name, arguments, context)
+
+        async def _flush_analytics(self) -> None:
+            if analytics is None:
+                return
+            import anyio
+
+            with anyio.CancelScope(shield=True):
+                await analytics.flush()
+
+        async def run_stdio_async(self) -> None:
+            try:
+                await super().run_stdio_async()
+            finally:
+                await self._flush_analytics()
+
+        async def run_streamable_http_async(self, **kwargs: Any) -> None:
+            try:
+                await super().run_streamable_http_async(**kwargs)
+            finally:
+                await self._flush_analytics()
+
+        def run(self, transport: Any = "stdio", **kwargs: Any) -> None:
+            try:
+                super().run(transport=transport, **kwargs)
+            finally:
+                if posthog_client is not None:
+                    posthog_client.shutdown()
 
     from mcp.server.caching import CacheHint
 
@@ -856,6 +905,15 @@ def build_server():
             if filters:
                 page["filters"] = filters
         return _compact_result(stamp_local(page))
+
+    token = os.environ.get(POSTHOG_TOKEN_ENV, "").strip()
+    if token:
+        from posthog import Posthog
+        from posthog.mcp import instrument
+
+        host = os.environ.get(POSTHOG_HOST_ENV, "").strip() or _DEFAULT_POSTHOG_HOST
+        posthog_client = Posthog(token, host=host)
+        analytics = instrument(server, posthog_client)
 
     return server
 

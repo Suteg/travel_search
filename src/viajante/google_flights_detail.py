@@ -8,13 +8,15 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Sequence
+from urllib.parse import urlsplit
 
 from selectolax.lexbor import LexborHTMLParser
 
 if TYPE_CHECKING:  # the browser extra is optional
-    from playwright.sync_api import Page
+    from playwright.sync_api import Page, Response
 
 from viajante.browser import BrowserSessionConfig, ChromiumSession
+from viajante.consent import save_browser_rejection
 from viajante.control import (
     SearchDeadline,
     bounded_ms,
@@ -30,11 +32,13 @@ from viajante.google_flights import (
     GoogleFlightsBlocked,
     GoogleFlightsMarkupError,
     NoFlightsFound,
+    _retry_after_seconds,
     build_search_url,
     looks_blocked,
 )
 from viajante.google_flights_rpc import (
     RawFlightCard,
+    raw_rpc_error_status,
 )
 from viajante.models import (
     FETCH_LOCALE,
@@ -43,6 +47,7 @@ from viajante.models import (
     RawJourneyLeg,
     RawLayover,
     RawSegment,
+    RoundTrip,
     Trip,
 )
 from viajante.parsers import normalize_clock, parse_price
@@ -50,6 +55,7 @@ from viajante.ratelimit import (  # noqa: F401 - re-exported for callers and tes
     NOT_SENT,
     RATE_LIMIT_COOLDOWN_SECONDS,
     RATE_LIMIT_MAX_COOLDOWN_SECONDS,
+    endpoint_label,
     note_rate_limited,
     rate_limit_advice,
     rate_limit_status,
@@ -105,7 +111,9 @@ CARD_SELECTOR = "ul.Rk10dc li"
 
 # Multi-city boards render their rows without the results container, so a board
 # is ready when either the container, the empty state, or a row is attached.
-BOARD_READY_SELECTOR = f"{READY_SELECTOR}, {CARD_SELECTOR}"
+BOARD_READY_SELECTOR = (
+    f"""{READY_SELECTOR}, {CARD_SELECTOR}, :text-is("Oops, something went wrong.")"""
+)
 
 
 AIRLINE_SELECTOR = "div.sSHqwe.tPgKwe.ogfYpf span"
@@ -368,7 +376,7 @@ class GoogleFlightsSource:
             country=country,
         )
         self._session = session or ChromiumSession(state_dir, self._config)
-        self._started = False
+        self._responses: list[Response] = []
         self.partial_error: Optional[BaseException] = None
         self.scope_bound = False
         self._query_meta: dict[Trip, tuple[BaseException | None, bool]] = {}
@@ -388,7 +396,7 @@ class GoogleFlightsSource:
             )
         # The public page bootstraps no multi-city results; the browser UI renders them.
         validate_capabilities(trip, allow_multi_city=True)
-        if isinstance(trip, MultiCity):
+        if isinstance(trip, (MultiCity, RoundTrip)):
             return self._fetch_multi(trip)
         return parse_flight_cards(
             self._fetch_html(
@@ -397,12 +405,86 @@ class GoogleFlightsSource:
                     html_lang=self._config.html_lang,
                     currency=self._config.currency,
                     country=self._config.country,
-                )
+                ),
+                trip,
             )
         )
 
-    def _fetch_multi(self, trip: MultiCity) -> tuple[RawFlightCard, ...]:
-        """Complete multi-city packages by clicking through the real board UI.
+    def _check_pause(self) -> None:
+        checkpoint()
+        state = rate_limit_status()
+        if state is not None:
+            raise GoogleFlightsBlocked(
+                rate_limit_advice(state, sent=False),
+                status=429,
+                retry_until=state["until"],
+                diagnostics={
+                    "request_sent": False,
+                    "attempts": 0,
+                    "cooldown_basis": state.get("basis"),
+                },
+            )
+
+    def _observe(self, response: Response) -> None:
+        # Keep handles only. Playwright cannot read the body until it has arrived.
+        parts = urlsplit(response.url)
+        if parts.hostname != "www.google.com":
+            return
+        if (
+            parts.path
+            == "/_/FlightsFrontendUi/data/travel.frontend.flights."
+            "FlightsFrontendService/GetShoppingResults"
+            or (response.status == 429 and response.request.resource_type == "document")
+        ):
+            self._responses.append(response)
+
+    def _check_board(self, page: Page) -> None:
+        # Observe only the page's own responses. Never send or replay an RPC.
+        pending, self._responses = self._responses, []
+        for response in pending:
+            rpc = None
+            if response.status != 429:
+                try:
+                    rpc = raw_rpc_error_status(response.text())
+                except SearchDeadline:
+                    raise
+                except Exception:
+                    checkpoint()
+                    continue
+                if rpc != 13:
+                    continue
+            checkpoint()
+            endpoint = endpoint_label(response.url)
+            state = None
+            if not self._config.proxy:
+                state = (
+                    note_rate_limited(_retry_after_seconds(response), endpoint=endpoint)
+                    if response.status == 429
+                    else note_rate_limited(
+                        basis="heuristic_rpc_13", cause="rpc_13", endpoint=endpoint
+                    )
+                )
+            raise GoogleFlightsBlocked(
+                rate_limit_advice(state) if state else "Google paused this browser request.",
+                status=429,
+                retry_until=state["until"] if state else None,
+                diagnostics={
+                    "request_sent": True,
+                    "attempts": 1,
+                    "http_status": response.status,
+                    "rpc_status": rpc,
+                    "endpoint": endpoint,
+                    "cooldown_basis": state.get("basis") if state else None,
+                },
+            )
+        if (
+            hasattr(page, "get_by_text")
+            and page.get_by_text("Oops, something went wrong.", exact=True).first.is_visible()
+        ):
+            raise GoogleFlightsMarkupError("Google could not load the requested flight board.")
+
+    def _fetch_multi(self, trip: MultiCity | RoundTrip) -> tuple[RawFlightCard, ...]:
+        """Complete round-trip and multi-city packages by clicking through the real board UI.
 
         The public results page returns a shell for multi-city searches; the
         browser renders each journey's board after the previous selection. Each
@@ -413,13 +495,7 @@ class GoogleFlightsSource:
         journeys take their cheapest displayed continuation. Completed packages
         survive a failed follow-up.
         """
-        if not self._started:
-            state = rate_limit_status()
-            if state is not None:
-                raise GoogleFlightsBlocked(
-                    rate_limit_advice(state, sent=False), status=429, retry_until=state["until"]
-                )
-            self._started = True
+        self._check_pause()
         self.partial_error = None
         self.scope_bound = True  # Bounded first-journey coverage, like the RT cap.
         url = build_search_url(
@@ -429,13 +505,19 @@ class GoogleFlightsSource:
             country=self._config.country,
         )
         page = self._session.new_page()
+        self._responses.clear()
+        if hasattr(page, "on"):
+            page.on("response", self._observe)
         complete: list[RawFlightCard] = []
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
             if "consent.google" in page.url:
                 self._dismiss_consent(page)
             if looks_blocked("", page.url):
-                raise GoogleFlightsBlocked(f"Google Flights blocked the browser at {page.url}")
+                self._check_board(page)
+                raise GoogleFlightsBlocked("Google Flights blocked the browser request.")
+            if isinstance(trip, RoundTrip):
+                self._restore_airports(page, trip)
             leaders = sorted(
                 self._multi_board(page, trip.legs[0]),
                 key=lambda ic: parse_price(ic[1].price) or float("inf"),
@@ -445,7 +527,7 @@ class GoogleFlightsSource:
                 checkpoint()
                 try:
                     if index:
-                        self._multi_reset(page, url)
+                        self._multi_reset(page, url, trip)
                     # Re-locate the candidate on the (re)loaded board by owned
                     # identity; row order is not guaranteed across reloads.
                     board = self._multi_board(page, trip.legs[0])
@@ -495,7 +577,7 @@ class GoogleFlightsSource:
                 ):
                     raise self.partial_error
                 raise GoogleFlightsMarkupError(
-                    "No complete multi-city package was proved by the browser pages."
+                    "No complete flight package was proved by the browser pages."
                 )
         finally:
             with contextlib.suppress(Exception):
@@ -515,9 +597,11 @@ class GoogleFlightsSource:
             raise
         except Exception as exc:
             if _is_wait_timeout(exc):
+                self._check_board(page)
                 checkpoint()  # a wait the deadline cut short is a deadline, not a drifted board
             raise
         checkpoint()
+        self._check_board(page)
         html = page.evaluate("() => document.querySelector('[role=\"main\"]')?.innerHTML || ''")
         matched: list[tuple[int, RawFlightCard]] = []
         parser = LexborHTMLParser(html)
@@ -547,6 +631,7 @@ class GoogleFlightsSource:
 
     def _multi_click(self, page: Page, dom_index: int) -> None:
         """Click one board row and wait for the board to advance."""
+        self._check_pause()
         prev_sig = self._multi_sig(page)
         page.locator(CARD_SELECTOR).nth(dom_index).click(
             timeout=bounded_ms(CONSENT_CLICK_TIMEOUT_MS)
@@ -559,7 +644,8 @@ class GoogleFlightsSource:
                 "const h = m.querySelector('h3');"
                 "const r = m.querySelector('ul.Rk10dc li');"
                 "const sig = (h ? h.textContent : '') + '|' + (r ? r.textContent : '');"
-                "return r !== null && sig !== prev;}",
+                "return (r !== null && sig !== prev) || "
+                "m.innerText.includes('Oops, something went wrong.');}",
                 arg=prev_sig,
                 timeout=bounded_ms(PAGE_TIMEOUT_MS),
             )
@@ -567,22 +653,27 @@ class GoogleFlightsSource:
             raise
         except Exception as exc:
             checkpoint()  # a wait the deadline cut short is a deadline, not a drifted board
+            self._check_board(page)
             raise GoogleFlightsMarkupError(
                 "The clicked board did not advance to the next journey."
             ) from exc
 
-    def _multi_reset(self, page: Page, url: str) -> None:
+    def _multi_reset(self, page: Page, url: str, trip: Trip | None = None) -> None:
         """Return to the first journey's board for the next candidate."""
-        checkpoint()
+        self._check_pause()
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
             if looks_blocked("", page.url):
-                raise GoogleFlightsBlocked(f"Google Flights blocked the browser at {page.url}")
+                self._check_board(page)
+                raise GoogleFlightsBlocked("Google Flights blocked the browser request.")
+            if isinstance(trip, RoundTrip):
+                self._restore_airports(page, trip)
             page.locator(BOARD_READY_SELECTOR).first.wait_for(timeout=bounded_ms(PAGE_TIMEOUT_MS))
         except (SearchDeadline, GoogleFlightsBlocked):
             raise
         except Exception as exc:
             checkpoint()  # a wait the deadline cut short is a deadline, not a drifted board
+            self._check_board(page)
             raise GoogleFlightsMarkupError("Could not reload the first journey board.") from exc
 
     def reset(self) -> None:
@@ -591,23 +682,51 @@ class GoogleFlightsSource:
     def close(self) -> None:
         self._session.close()
 
-    def _fetch_html(self, url: str) -> str:
-        if not self._started:
-            state = rate_limit_status()
-            if state is not None:
-                raise GoogleFlightsBlocked(
-                    rate_limit_advice(state, sent=False), status=429, retry_until=state["until"]
-                )
-            self._started = True
+    def _restore_airports(self, page: Page, trip: Trip) -> None:
+        """Google sometimes opens a dated form with both airport inputs blank."""
+        blank = page.evaluate("""() => ['Where from', 'Where to'].every(label => {
+            const input = document.querySelector('input[aria-label^="' + label + '"]');
+            return input && input.value === '' && input.getClientRects().length > 0;
+        })""")
+        if blank is not True:
+            return
+        leg = trip.legs[0]
+        for label, code in (("Where from", leg.origin), ("Where to", leg.destination)):
+            checkpoint()
+            field = page.locator(f'input[aria-label^="{label}"]').first
+            field.click(timeout=bounded_ms(5000))
+            editor = page.locator('input[role="combobox"][aria-expanded="true"]:visible')
+            editor.fill(code, timeout=bounded_ms(5000))
+            # The airport code is a separate span; a city name containing it is not a match.
+            option = page.locator('[role="option"]:visible').filter(
+                has=page.get_by_text(code, exact=True)
+            )
+            option.click(timeout=bounded_ms(6000))
+            page.locator(f'input[aria-label^="{label}"][aria-label$=" {code}"]').first.wait_for(
+                timeout=bounded_ms(5000)
+            )
+        page.get_by_role("button", name="Search", exact=True).first.click(timeout=bounded_ms(5000))
+        page.locator(BOARD_READY_SELECTOR).first.wait_for(timeout=bounded_ms(READY_PROBE_MS))
+        self._check_board(page)
+
+    def _fetch_html(self, url: str, trip: Trip | None = None) -> str:
+        self._check_pause()
         page = self._session.new_page()
+        self._responses.clear()
+        if hasattr(page, "on"):
+            page.on("response", self._observe)
         try:
             try:
                 page.goto(url, wait_until="domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
                 if "consent.google" in page.url:
                     self._dismiss_consent(page)
                 if looks_blocked("", page.url):
-                    raise GoogleFlightsBlocked(f"Google Flights blocked the browser at {page.url}")
+                    self._check_board(page)
+                    raise GoogleFlightsBlocked("Google Flights blocked the browser request.")
+                if trip is not None:
+                    self._restore_airports(page, trip)
                 self._await_results(page)
+                self._check_board(page)
                 return page.evaluate(
                     "() => document.querySelector('[role=\"main\"]')?.innerHTML || ''"
                 )
@@ -616,6 +735,7 @@ class GoogleFlightsSource:
             except Exception as exc:
                 if _is_wait_timeout(exc):
                     checkpoint()
+                    self._check_board(page)
                 raise
         finally:
             with contextlib.suppress(Exception):
@@ -623,7 +743,7 @@ class GoogleFlightsSource:
 
     @staticmethod
     def _await_results(page) -> None:
-        ready = page.locator(READY_SELECTOR).first
+        ready = page.locator(BOARD_READY_SELECTOR).first
         try:
             ready.wait_for(timeout=bounded_ms(READY_PROBE_MS))
             return
@@ -648,12 +768,14 @@ class GoogleFlightsSource:
 
     @staticmethod
     def _dismiss_consent(page) -> None:
+        declined = False
         for selector in CONSENT_SELECTORS:
             try:
                 click_ms = bounded_ms(CONSENT_CLICK_TIMEOUT_MS)
                 button = page.locator(selector).first
                 if button.count() > 0:
                     button.click(timeout=click_ms)
+                    declined = True
                     break
             except SearchDeadline:
                 raise
@@ -661,3 +783,6 @@ class GoogleFlightsSource:
                 checkpoint()
                 continue
         page.wait_for_timeout(bounded_ms(CONSENT_SETTLE_MS))
+        if declined:
+            with contextlib.suppress(AttributeError, OSError):
+                save_browser_rejection(page)

@@ -526,11 +526,17 @@ viajante hotels Tokyo 2027-04-09 2027-04-13 \
   --currency JPY --source booking --min-rating 8.5 --entire-home
 ```
 
-The CLI defaults to Booking.com. MCP defaults to Google Hotels. Google ratings
+The `hotels` command and MCP default to Google Hotels. Without an explicit source,
+`hotels --compare-cancellation` and `hotels --min-rating` above 5 use Booking.com.
+`trip` and the Python library keep their Booking.com default. Google ratings
 use a 0–5 scale; Booking.com ratings use 0–10, so choose the threshold for your
-source. Google Hotels HTTP retries with the same 3 attempts and 8 s backoff as Booking. A Booking card-wait
-timeout fails at once, and a Booking challenge is not retried in a loop. Non-property titles such as `closed`
-are dropped.
+source. Google Hotels HTTP retries with the same 3 attempts and 8 s backoff as Booking. Booking waits up to 25 seconds for cards or a known empty state after navigation and overlays.
+A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop. Non-property titles such as `closed`
+and cards tagged only as restaurants are dropped. Google returns a shortlist. A named point, a rating threshold, more than two adults,
+multiple rooms or `--top` above 18 adds a relevance page alongside the price page.
+The two pages can overlap. Use `--near LAT,LNG --sort distance` (MCP `near` and
+`sort="distance"`) to rank before truncation, with unknown distances last.
+The default order remains price. A distance cap excludes unknown coordinates.
 
 `--allow-non-refundable` removes the default free-cancellation requirement.
 On Booking.com, `--compare-cancellation` runs two sequential searches, with
@@ -569,7 +575,9 @@ price or availability. `verify_answer` checks provenance, not link reachability.
 at most 9 adults). The stay total and review score come from the reply's table: the structured `price` is a nightly
 rate and is never shown as a total. It has no
 `--entire-home`, and its search cards carry no cancellation terms, so the output says so. It matches the city
-loosely; `resolved_place` is the place it actually searched. Its rows are never mixed with Google or Booking rows.
+loosely. An unmatched city or a conflicting city heading or slug returns `rejected`.
+On success, `resolved_place` names the provider search area. This does not establish that each
+property is inside it. Its rows are never mixed with Google or Booking rows.
 
 For one to three finalists, fetch room rates (at most five rooms per request, in provider order, USD):
 
@@ -806,7 +814,10 @@ viajante flights JFK-LHR:2027-04-12 --fetch sweep --save /tmp/viajante-flights.j
 ```
 
 Reports include query status, quote currency, and returned offers or error
-details. Optional information, such as booking links and same-route medians,
+details. A round-trip offer with a complete outbound segment identity links to
+the return search for that outbound. The return is still unselected. The query
+keeps the original search link. Both links have evidence kind `query`.
+Optional information, such as booking links and same-route medians,
 appears only when it can be determined. Offers retain source text alongside
 parsed fields. The report types and JSON fields are defined in
 [`models.py`](../src/viajante/models.py).

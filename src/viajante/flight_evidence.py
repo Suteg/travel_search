@@ -7,6 +7,7 @@ import json
 from dataclasses import replace
 from datetime import datetime
 from typing import Optional, Sequence
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from viajante.google_flights import google_flights_url
 from viajante.models import (
@@ -15,9 +16,26 @@ from viajante.models import (
     OfferEvidence,
     QueryResult,
     QuerySuccess,
+    RoundTrip,
     SearchReport,
+    Trip,
 )
 from viajante.models_common import UrlEvidenceKind
+from viajante.tfs import encode_tfs_selected_outbound
+
+
+def _offer_search_url(trip: Trip, offer: FlightOffer, query_url: Optional[str]) -> Optional[str]:
+    """Reuse the return search for this outbound. It does not select the return."""
+    if not query_url or not isinstance(trip, RoundTrip) or len(offer.legs) != 2:
+        return query_url
+    try:
+        selected = encode_tfs_selected_outbound(trip, offer.legs[0])
+    except ValueError:
+        return query_url
+    url = urlsplit(query_url)
+    params = dict(parse_qsl(url.query, keep_blank_values=True))
+    params["tfs"] = selected
+    return url._replace(query=urlencode(params)).geturl()
 
 
 def _stamp_google_flights_urls(
@@ -33,7 +51,9 @@ def _stamp_google_flights_urls(
     if isinstance(result, QuerySuccess):
 
         def stamp(offer: FlightOffer) -> FlightOffer:
-            return replace(offer, google_flights_url=query_url)
+            return replace(
+                offer, google_flights_url=_offer_search_url(result.query, offer, query_url)
+            )
 
         return replace(
             result,

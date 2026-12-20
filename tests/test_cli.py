@@ -1418,6 +1418,19 @@ class HotelCliTests(unittest.TestCase):
             self.assertEqual(code, 0)
             search.assert_not_called()
 
+    def test_default_hotel_source_and_booking_only_options(self) -> None:
+        base = ["hotels", "Prague", "2026-12-04", "2026-12-07", "--currency", "CZK"]
+        for options, provider in [
+            ([], "google"),
+            (["--compare-cancellation"], "booking"),
+            (["--min-rating", "8"], "booking"),
+            (["--source", "booking"], "booking"),
+        ]:
+            with patch("viajante.cli.search_hotels", return_value=_sample_hotel_report()) as run:
+                with patch("viajante.cli._print_hotel_report"):
+                    self.assertEqual(main(base + options), 0)
+                self.assertEqual(run.call_args.kwargs["source"], provider)
+
     def test_valid_args_build_exact_hotel_query(self) -> None:
         with patch("viajante.cli.search_hotels", return_value=_sample_hotel_report()) as search:
             with patch("viajante.cli._print_hotel_report"):

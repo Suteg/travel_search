@@ -76,8 +76,11 @@ class HotelLinkContextTests(unittest.TestCase):
         response = SweepHttpResponse(
             200, _wrap_wrb(_search_payload(_hotel_record())), "https://google.com"
         )
-        with patch("viajante.google_hotels.dispatch_posts", return_value=[response]):
+        with patch(
+            "viajante.google_hotels.dispatch_posts", side_effect=[[response], [response]]
+        ) as send:
             page = source.fetch(q, applied, 10)
+        self.assertEqual([len(call.args[1]) for call in send.call_args_list], [1, 1])
         self.assertEqual(page.cards[0].link_context, "stay")
         self.assertEqual(parse_qs(urlparse(page.cards[0].link).query), params)
 

@@ -6,6 +6,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
+from urllib.parse import urlsplit
 
 from viajante.storage import default_state_dir, write_json_atomic
 
@@ -64,6 +65,22 @@ def restore_consent_cookies(session: Any, *, now: Optional[float] = None) -> int
     return loaded
 
 
+def save_browser_rejection(page: Any) -> int:
+    """Call only after an explicit Reject all click and return to Google."""
+    url = urlsplit(page.url)
+    if url.scheme != "https" or url.hostname != "www.google.com":
+        return 0
+    cookies = [
+        {key: item.get(key) for key in ("name", "value", "domain", "path", "expires")}
+        for item in page.context.cookies()
+        if item.get("name") in CONSENT_COOKIE_NAMES
+        and _google_domain(item.get("domain") or "")
+        and isinstance(item.get("value"), str)
+        and item.get("expires", 0) > time.time()
+    ]
+    return _save(cookies, time.time())
+
+
 def save_consent_cookies(session: Any, *, now: Optional[float] = None) -> int:
     """Persist the consent cookie a reject left in the jar, and nothing else."""
     clock = time.time() if now is None else now
@@ -80,6 +97,10 @@ def save_consent_cookies(session: Any, *, now: Optional[float] = None) -> int:
         and isinstance(cookie.value, str)
         and _google_domain(cookie.domain or "")
     ]
+    return _save(cookies, clock)
+
+
+def _save(cookies: list, clock: float) -> int:
     if not cookies:
         return 0
     try:

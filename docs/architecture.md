@@ -378,8 +378,11 @@ cannot carry top-level fields without breaking its shape).
 
 Three sources, one loop (`hotels.py`):
 
-- **Google Hotels** (MCP default): the `AtySUc` RPC on `batchexecute`, over the
-  same Chrome-TLS session. Encode and parse live in `google_hotels_rpc.py`.
+- **Google Hotels** (standalone CLI and MCP default) reads the public
+  search page over Chrome TLS. The `ds:0` callback is decoded without executing
+  JavaScript. Check the echoed search, dates, occupancy, filter and currency,
+  then verify the stay dates and currency on each priced record.
+  The compact RPC parser remains available for transport tests.
   Each stay carries the total-stay price text, rating (0–5), review count,
   latitude/longitude, a Google link, and the first of its `photos` from record[5][1]
   (only `lh3.googleusercontent.com` URLs; they show the property or its
@@ -395,10 +398,10 @@ Three sources, one loop (`hotels.py`):
   stay, property, location and none; a context is not live availability proof.
   Query results carry `resolved_place` and `place_bounds` from the provider.
   Free cancellation and vacation-rental
-  type go into the request. With a named `min_rating`, the price-sorted page
-  and a relevance-sorted page ride the same multiplexed round-trip, because the
-  cheapest page is mostly low-rated.
-- **Booking.com** (CLI default): Playwright, with chips in the URL and the
+  type go into the request. A rating threshold, a named point, more than two adults, multiple rooms or top above 18
+  requests a relevance page only after the price page loaded or was empty.
+  A blocked price page stops optional widening.
+- **Booking.com** (default for `trip` and the library): Playwright, with chips in the URL and the
   card DOM parsed for cancellation, lodging kind, and unit counts. Slow on
   purpose; challenges are not hammered.
 - **Skiplagged** (opt-in, `--source skiplagged`): its public MCP over HTTP, no
@@ -407,8 +410,8 @@ Three sources, one loop (`hotels.py`):
   `currency_mismatch` and nothing is converted. Search returns a total and a
   0–10 score but no cancellation or
   coordinates. It matches the city text loosely ("Costa Brava" matched Costa
-  Mesa, California), so `resolved_place` carries the city slug Skiplagged
-  actually searched. `hotel-rooms` / `search_hotel_rooms` fetches room-level
+  Mesa, California), so a conflicting slug or city heading rejects the search.
+  Successful searches carry the returned slug in `resolved_place`. `hotel-rooms` / `search_hotel_rooms` fetches room-level
   rates for one finalist, by id or by exact name plus city (so a Google finalist
   can be checked): occupancy limit, refundable, free cancellation, taxes.
   Offers carry `provider_id`. Search supports at most 10 adults and 9 rooms,
@@ -478,6 +481,9 @@ script runs independently of the gate.
 - **Throttling is a guess.** Google publishes no quota. The cooldown lengths
   are marked with `ponytail:` comments and should learn from real recoveries.
   A data-less RPC status 13 now writes the same cooldown (direct sessions only).
+  Detail observes the browser's own shopping response for this signal. It
+  finishes the current page but checks the shared pause before another
+  navigation or board selection. It never submits a shopping RPC itself.
   Three public-page status-13 error frames, or Explore bodies with no `wrb.fr`
   payload, inside 2 minutes write it too. Skiplagged keeps its own
   `skiplagged-rate-limit.json` and a one-second pace.

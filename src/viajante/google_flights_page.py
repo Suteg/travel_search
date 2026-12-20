@@ -160,11 +160,11 @@ def _callback_properties(source: str, index: int) -> tuple[Optional[str], object
             raise ValueError("invalid callback separator")
 
 
-def _ds1_data_in(script: str) -> Optional[list]:
+def callback_data(script: str, expected_key: str) -> Optional[list]:
     for match in _CALL.finditer(script):
         try:
             key, data = _callback_properties(script, match.end())
-            if key != "ds:1" or data is None:
+            if key != expected_key or data is None:
                 continue
             if isinstance(data, str):
                 data = json.loads(data)
@@ -188,7 +188,7 @@ def extract_ds1_data(html: str) -> list:
     for node in root.css("script"):
         if "ds:1" not in (node.attributes.get("class") or "").split():
             continue
-        data = _ds1_data_in(node.text(deep=True))
+        data = callback_data(node.text(deep=True), "ds:1")
         if data is not None:
             if slot is not None and slot[0] is html:
                 slot.append(data)

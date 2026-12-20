@@ -22,6 +22,7 @@ from viajante.skiplagged_hotels import (
     SkiplaggedHotelsSource,
     SkiplaggedNoHotels,
     SkiplaggedParseMiss,
+    SkiplaggedRejected,
     _normalized_name,
     build_applied_filters,
     parse_rooms_report,
@@ -148,6 +149,11 @@ class SkiplaggedSearchParseTests(unittest.TestCase):
         self.assertEqual(page.resolved_place, "prague-czech-republic")
         self.assertEqual(page.search_url, SEARCH_URL)
 
+    def test_address_encoding_repair_preserves_correct_text(self) -> None:
+        result = _search_result()
+        result["structuredContent"]["results"][0]["location"] = "Rã©s. Nâ°3, São João"
+        self.assertEqual(parse_search_page(result).cards[0].address, "Rés. N°3, São João")
+
     def test_resolved_place_exposes_a_fuzzy_city_match(self) -> None:
         url = (
             "https://skiplagged.com/hotels/46717/costa-mesa-california-hotels/2026-12-01/2026-12-04"
@@ -155,12 +161,12 @@ class SkiplaggedSearchParseTests(unittest.TestCase):
         page = parse_search_page(_search_result(url=url))
         self.assertEqual(page.resolved_place, "costa-mesa-california")
 
-    def test_unmatched_city_is_no_hotels(self) -> None:
+    def test_unmatched_city_is_rejected(self) -> None:
         result = {
             "content": [{"type": "text", "text": "No matching city found for the provided name."}],
             "isError": True,
         }
-        with self.assertRaises(SkiplaggedNoHotels):
+        with self.assertRaises(SkiplaggedRejected):
             parse_search_page(result)
 
     def test_table_that_matches_nothing_is_a_parse_miss_not_a_guess(self) -> None:
@@ -252,13 +258,23 @@ class SkiplaggedSearchLoopTests(unittest.TestCase):
         self.assertEqual((args["numAdults"], args["numRooms"], args["sort"]), (3, 1, "price"))
         self.assertEqual(args["checkin"], "2026-12-01")
 
-    def test_unmatched_city_is_no_results_and_not_retried(self) -> None:
+    def test_unrelated_slug_rejects_even_when_heading_matches(self) -> None:
+        calls: list = []
+        url = SEARCH_URL.replace("prague-czech-republic", "paris-france")
+        source = SkiplaggedHotelsSource(rpc=_fake_rpc(_search_result(url=url), calls))
+        result = self._run(source).queries[0]
+        self.assertIsInstance(result, HotelQueryFailure)
+        self.assertEqual(result.error.code, SearchErrorCode.REJECTED)
+        self.assertIn("paris-france", result.error.message)
+        self.assertEqual(len(calls), 1)
+
+    def test_unmatched_city_is_rejected_and_not_retried(self) -> None:
         calls: list = []
         miss = {"content": [{"type": "text", "text": "No matching city found."}], "isError": True}
         report = self._run(SkiplaggedHotelsSource(rpc=_fake_rpc(miss, calls)))
         result = report.queries[0]
         self.assertIsInstance(result, HotelQueryFailure)
-        self.assertEqual(result.error.code, SearchErrorCode.NO_RESULTS)
+        self.assertEqual(result.error.code, SearchErrorCode.REJECTED)
         self.assertEqual(len(calls), 1)
 
 

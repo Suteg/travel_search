@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import json
+import re
 from pathlib import Path
 from typing import Optional, Tuple
-from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
+
+from selectolax.lexbor import LexborHTMLParser
 
 from viajante.browser import BrowserSessionConfig, ChromiumSession
 from viajante.models import (
@@ -44,7 +48,7 @@ DISMISS_SELECTORS = (
 BOOKING_STATE_FILENAME = "pw_state_booking.json"
 BOOKING_BLOCKED_RESOURCE_TYPES = frozenset({"image", "media"})
 PAGE_TIMEOUT_MS = 60_000
-RESULTS_TIMEOUT_MS = 60_000
+RESULTS_TIMEOUT_MS = 25_000
 OVERLAY_CLICK_TIMEOUT_MS = 3_000
 OVERLAY_SETTLE_MS = 800
 FAILURE_HTML_NAME = "booking-last-failure.html"
@@ -59,6 +63,65 @@ def _page_where(page) -> str:
         if parts.netloc:
             return f"({parts.netloc}{parts.path})"
     return "(address not read)"
+
+
+class BookingBlocked(Exception):
+    """Booking identified an automated request and served a landing page."""
+
+
+def _check_booking_access(html: str) -> None:
+    if "isRobotRequest" not in html:
+        return
+    for script in LexborHTMLParser(html).css('script[type="application/json"]'):
+        if "isRobotRequest" not in script.text():
+            continue
+        try:
+            flags = json.loads(script.text())
+        except ValueError:
+            continue
+        if (
+            isinstance(flags, dict)
+            and flags.get("isRobotRequest") is True
+            and flags.get("isNormalRequest") is False
+            and flags.get("isLanding") is True
+        ):
+            raise BookingBlocked(
+                "Booking served an automated-request landing page. Stay availability is unknown."
+            )
+
+
+class BookingStayMismatch(Exception):
+    """Booking displayed a different stay from the one requested."""
+
+
+def _check_stay_dates(page, query: HotelQuery) -> None:
+    location = urlsplit(getattr(page, "url", "") or "")
+    if (
+        location.path.startswith("/city/")
+        and not {"checkin", "checkout"} <= parse_qs(location.query).keys()
+    ):
+        raise BookingStayMismatch(
+            "Booking opened a city page without the requested dates. Availability is unknown."
+        )
+    months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+    for field, expected in (("start", query.check_in), ("end", query.check_out)):
+        element = page.locator(f'[data-testid="date-display-field-{field}"]').first
+        if not element.is_visible():
+            continue
+        label = " ".join(element.inner_text().split())
+        match = re.fullmatch(r"[A-Za-z]{3} (\d{1,2}) ([A-Za-z]{3})(?: (\d{4}))?", label)
+        if not match:
+            continue
+        day, month, year = match.groups()
+        if (
+            int(day) != expected.day
+            or month != months[expected.month - 1]
+            or (year and int(year) != expected.year)
+        ):
+            raise BookingStayMismatch(
+                f"Booking displayed {label} instead of {expected.isoformat()}. "
+                "The requested stay did not load. Availability is unknown."
+            )
 
 
 class BookingResultsTimeout(TimeoutError):
@@ -223,7 +286,9 @@ class BookingHotelsSource:
                 wait_until="domcontentloaded",
                 timeout=PAGE_TIMEOUT_MS,
             )
+            _check_booking_access(page.content())
             self._dismiss_overlays(page)
+            _check_stay_dates(page, query)
             result_selector = ", ".join((PROPERTY_CARD_SELECTOR,) + EMPTY_STATE_SELECTORS)
             try:
                 page.locator(result_selector).first.wait_for(timeout=RESULTS_TIMEOUT_MS)
@@ -233,6 +298,7 @@ class BookingHotelsSource:
                 if "timeout" in type(exc).__name__.casefold() or "timeout" in message.casefold():
                     raise BookingResultsTimeout(message) from exc
                 raise
+            _check_stay_dates(page, query)
             provider_cards = page.query_selector_all(PROPERTY_CARD_SELECTOR)
             if not provider_cards:
                 if self._has_empty_state(page):

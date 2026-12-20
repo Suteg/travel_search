@@ -420,6 +420,8 @@ def _print_report(report, *, sort: FlightSort = "ranked") -> None:
             for offer in result.offers:
                 print(_format_offer_row(offer, currency))
                 _print_offer_legs(offer, result.query)
+                if offer.google_flights_url and offer.google_flights_url != query_url:
+                    _print_google_flights_url(offer.google_flights_url)
             if result.offers:
                 _print_google_flights_url(query_url, indent="  ")
             if result.stops_compare is not None:
@@ -635,7 +637,11 @@ def _print_hotel_report(report) -> None:
                 print(f"  Partial results: additional page failed: {error.message}")
             if result.resolved_place:
                 print(f"  Resolved place: {result.resolved_place}")
-            if report.near:
+            if report.provider == "google-hotels":
+                print("  Coverage: Google Hotels shortlist")
+            if report.near and result.raw_count and report.provider == "skiplagged":
+                print("  Distance unknown: Skiplagged cards lack coordinates")
+            elif report.near:
                 print("  Distances are straight-line distances to the named near point")
             if report.max_distance_km is not None:
                 print(
@@ -939,13 +945,11 @@ def _print_flex_report(report: FlexSearchReport) -> None:
             print("  (no eligible offers)")
         _print_google_flights_url(report.google_flights_url, indent="  ")
         return
-    print_per_offer = any(offer.booking_token for offer in report.offers)
     for offer in report.offers:
         print(_format_offer_row(offer, report.currency))
-        if print_per_offer:
+        if offer.google_flights_url and offer.google_flights_url != report.google_flights_url:
             _print_google_flights_url(offer.google_flights_url)
-    if not print_per_offer:
-        _print_google_flights_url(report.google_flights_url, indent="  ")
+    _print_google_flights_url(report.google_flights_url, indent="  ")
     if report.stops_compare is not None:
         print(format_stops_compare(report.stops_compare, report.currency))
     print(VERIFY_BAGGAGE_LINE)

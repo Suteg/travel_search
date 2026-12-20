@@ -478,6 +478,15 @@ class DatesFlexExploreTests(_StateDirCase):
             ("no_results", "complete", "provider_empty"),
         )
 
+    def test_every_day_attempted_is_not_every_day_answered(self) -> None:
+        payload = self._dates(self._Source({}, error=GoogleFlightsMarkupError("missing frame")))
+        coverage = payload["coverage"]
+        self.assertEqual((coverage["attempted"], coverage["failed"]), (2, 2))
+        self.assertFalse(coverage["complete"])
+        self.assertEqual(coverage["stopping_reason"], "partial_results")
+        self.assertIsNone(coverage["unsearched"])
+        self.assertNotIn("until then", payload["empty_note"])
+
     def test_priced_calendar_is_ok(self) -> None:
         payload = self._dates(self._Source({DAY: (_card(price="$150"),), DAY + timedelta(1): ()}))
         self.assertEqual(

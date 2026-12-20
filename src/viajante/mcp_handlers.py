@@ -72,10 +72,12 @@ from viajante.flights import (
     validate_flight_search_args,
 )
 from viajante.hotels import (
+    HotelSort,
     HotelSourceName,
     resolve_hotel_currency,
     search_hotels,
     validate_hotel_search_args,
+    validate_hotel_sort,
     validate_max_distance,
     validate_near,
 )
@@ -892,6 +894,7 @@ def search_hotels_tool(
     source: HotelSourceName = "google",
     currency: Optional[str] = None,
     stays: Optional[Sequence[Mapping[str, object]]] = None,
+    sort: HotelSort = "price",
     near: Optional[Mapping[str, float]] = None,
     max_distance_km: Optional[float] = None,
     deadline_seconds: Optional[float] = None,
@@ -913,6 +916,7 @@ def search_hotels_tool(
         free_cancellation=free_cancellation,
     )
     near_point = validate_near(_near_point(near))
+    validate_hotel_sort(sort, near_point)
     max_distance_km = validate_max_distance(max_distance_km, near_point)
     validate_hotel_search_args(queries, top=top, source=source)
 
@@ -923,6 +927,7 @@ def search_hotels_tool(
             source=source,
             currency=currency,
             near=near_point,
+            sort=sort,
             max_distance_km=max_distance_km,
             deadline_seconds=deadline_seconds,
         )

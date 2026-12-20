@@ -6,7 +6,7 @@ import re
 from dataclasses import replace
 from datetime import date
 from typing import Any, Callable, Optional, Sequence, cast
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from viajante.airports import same_city_iata
 from viajante.carriers import ALLIANCE_TFS_CODE, _airline_filter_hit
@@ -35,6 +35,7 @@ from viajante.google_flights import (
 )
 from viajante.google_flights_explore_browser import capture_catalog, explore_session
 from viajante.google_flights_page import (
+    ds1_error_frame_status,
     extract_ds1_data,
     page_tree,
     parse_shopping_page,
@@ -160,8 +161,24 @@ def _batch_block_provenance(responses: Sequence[SweepHttpResponse]) -> list[Swee
     ]
 
 
+class _SyncPage(GoogleFlightsMarkupError):
+    """An intermediate Google page, with no flight context to verify."""
+
+
+def _is_sync_page(response: SweepHttpResponse) -> bool:
+    url = urlsplit(response.url)
+    return (
+        response.status == 200
+        and url.path == "/sgsync"
+        and (url.hostname == "google.com" or (url.hostname or "").endswith(".google.com"))
+        and not response.blocked
+        and not response.rate_limited
+        and not response.deadline
+    )
+
+
 def _response_retriable(response: SweepHttpResponse) -> bool:
-    """Once-retry, matching ``_read_page_retry``: transport failures and HTTP 5xx only.
+    """Once-retry, matching ``_read_page_retry``: transport failures, sync pages and HTTP 5xx.
 
     A transport failure is retriable even when this page was not sent: the
     client stopped the rest of the batch after the first one raised.
@@ -172,7 +189,7 @@ def _response_retriable(response: SweepHttpResponse) -> bool:
         return True
     if response.stopped or not response.request_sent:
         return False
-    return response.status >= 500
+    return response.status >= 500 or _is_sync_page(response)
 
 
 EXPLORE_URL = "https://www.google.com/travel/explore"
@@ -380,7 +397,7 @@ def _chip_minutes(match: re.Match[str]) -> int | None:
     return int(hours or 0) * 60 + int(minutes or 0)
 
 
-def _verify_provider_echo(labels: set[str | None], provider: ProviderShop) -> None:
+def _verify_provider_echo(labels: set[str], provider: ProviderShop) -> None:
     """Each option Google was sent must show as a selected chip, at least as loose as asked.
 
     A looser echoed bound only keeps more rows, which the caller's local filter trims.
@@ -548,9 +565,15 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             ):
                 self._stopped_error = exc
             raise
+        if _is_sync_page(response):
+            raise _SyncPage(
+                "Google returned an intermediate sync page. Flight results did not load."
+            )
         html = response.text
         with shared_page_tree(html):
-            if trip is not None:
+            # Provider error frames have no controls. Classify them before checking
+            # currency, but never accept cards without the requested context.
+            if trip is not None and ds1_error_frame_status(html) is None:
                 self._verify_context(html, trip)
             try:
                 cards = parse_shopping_page(html, currency=self._currency)
@@ -605,6 +628,15 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 self._verify_carrier_filters(html, (), trip)
                 raise NoFlightsFound() from exc
             except CompactParseMiss as exc:
+                root = page_tree(html)
+                airports = [
+                    root.css_first(f'input[aria-label^="Where {side}?"]') for side in ("from", "to")
+                ]
+                if all(n is not None and n.attributes.get("value") == "" for n in airports):
+                    raise GoogleFlightsMarkupError(
+                        "Google returned a form with both airports blank. "
+                        "The route did not load. Availability is unknown."
+                    ) from exc
                 raise GoogleFlightsMarkupError(str(exc)) from exc
             if capture_insight and trip is not None:
                 # A bad insight slot must not fail the search that already parsed.
@@ -620,8 +652,12 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
 
     def _verify_context(self, html: str, trip: Trip) -> None:
         root = page_tree(html)
-        labels = {node.attributes.get("aria-label") for node in root.css("button[aria-label]")}
-        if f"Currency {self._currency}" not in labels:
+        labels = {
+            " ".join((node.attributes.get("aria-label") or "").split())
+            for node in root.css('button[aria-label], [role="button"][aria-label]')
+        }
+        currencies = {label for label in labels if re.fullmatch(r"Currency [A-Z]{3}", label)}
+        if currencies != {f"Currency {self._currency}"}:
             raise GoogleFlightsMarkupError("Public page did not echo the requested quote currency.")
         occupancy = {
             "Number of adult passengers": trip.adults,
@@ -850,6 +886,8 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
     ) -> tuple[RawFlightCard, ...]:
         try:
             return self._read_page(trip, outbound)
+        except _SyncPage:
+            pass
         except SweepTransportError:
             self.reset()
         except GoogleFlightsBlocked as exc:

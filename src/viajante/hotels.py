@@ -13,8 +13,10 @@ from datetime import date, datetime, timezone
 from typing import Callable, Literal, Optional, Protocol, Sequence, Tuple
 
 from viajante.booking import (
+    BookingBlocked,
     BookingHotelsSource,
     BookingResultsTimeout,
+    BookingStayMismatch,
 )
 from viajante.booking import (
     build_applied_filters as build_booking_filters,
@@ -79,6 +81,7 @@ from viajante.skiplagged_hotels import (
     SkiplaggedHotelsSource,
     SkiplaggedNoHotels,
     SkiplaggedParseMiss,
+    SkiplaggedRejected,
     skiplagged_failure,
     validate_search_party,
 )
@@ -221,6 +224,8 @@ def _within_radius(
 
 
 def _is_eligible(offer: HotelOffer, query: HotelQuery) -> bool:
+    if offer.place_types == ("restaurant",):
+        return False
     if offer.priced_adults is not None and offer.priced_adults != query.adults:
         return False
     if (
@@ -284,7 +289,19 @@ def _gives_up(exc: BaseException, failure: SearchError) -> bool:
 
 
 def _classify_hotel_failure(exc: BaseException) -> SearchError:
-    if isinstance(exc, (SkiplaggedRateLimited, SkiplaggedNoHotels, SkiplaggedParseMiss)):
+    if isinstance(exc, BookingBlocked):
+        return SearchError(code=SearchErrorCode.BLOCKED, message=str(exc))
+    if isinstance(exc, BookingStayMismatch):
+        return SearchError(code=SearchErrorCode.MARKUP_DRIFT, message=str(exc))
+    if isinstance(exc, BookingResultsTimeout):
+        return SearchError(
+            code=SearchErrorCode.FETCH_FAILED,
+            message="Booking timed out waiting for property cards or an empty state.",
+            timeout=True,
+        )
+    if isinstance(
+        exc, (SkiplaggedRateLimited, SkiplaggedNoHotels, SkiplaggedParseMiss, SkiplaggedRejected)
+    ):
         return skiplagged_failure(exc)
     if isinstance(exc, EmptyHotelResults):
         return SearchError(
@@ -311,6 +328,16 @@ def _classify_hotel_failure(exc: BaseException) -> SearchError:
     return classify_failure(exc)
 
 
+HotelSort = Literal["price", "distance"]
+
+
+def validate_hotel_sort(sort: HotelSort, near: Optional[Tuple[float, float]]) -> None:
+    if sort not in ("price", "distance"):
+        raise ValueError("hotel sort must be price or distance")
+    if sort == "distance" and near is None:
+        raise ValueError("distance sort requires a named near point")
+
+
 def _run_search(
     queries: Sequence[HotelQuery],
     *,
@@ -327,9 +354,11 @@ def _run_search(
     delay_seconds: Optional[Callable[[random.Random], float]] = None,
     fetch_backend: Optional[Literal["booking", "google", "skiplagged"]] = None,
     fetch_ms: Optional[int] = None,
+    sort: HotelSort = "price",
     near: Optional[Tuple[float, float]] = None,
     max_distance_km: Optional[float] = None,
 ) -> HotelSearchReport:
+    validate_hotel_sort(sort, near)
     near = validate_near(near)
     max_distance_km = validate_max_distance(max_distance_km, near)
     if not queries:
@@ -359,6 +388,7 @@ def _run_search(
                 max_distance_km=max_distance_km,
                 top=top,
                 fetch_limit=fetch_limit,
+                sort=sort,
             ),
             classify=_classify_hotel_failure,
             on_failure=lambda _failure: source.reset(),
@@ -475,6 +505,7 @@ def _fetch_hotel_query_once(
     max_distance_km: Optional[float],
     top: int,
     fetch_limit: int,
+    sort: HotelSort = "price",
 ) -> HotelQueryResult:
     checkpoint()
     page = source.fetch(query, applied, fetch_limit)
@@ -503,6 +534,19 @@ def _fetch_hotel_query_once(
         if _is_eligible(offer, query) and _within_radius(offer, near, max_distance_km)
     )
     ranked = _sorted_deduplicated_offers(eligible)
+    if sort == "distance" and near is not None:
+        # Keep price order for ties and put unlocated properties last.
+        point = near
+        ranked = tuple(
+            sorted(
+                ranked,
+                key=lambda o: (
+                    _raw_distance_km(point, o.latitude, o.longitude)
+                    if o.latitude is not None and o.longitude is not None
+                    else math.inf
+                ),
+            )
+        )
     return HotelQuerySuccess(
         query=query,
         applied=(replace(applied, url=page.search_url) if page.search_url else applied),
@@ -524,11 +568,13 @@ def search_hotels(
     progress: Optional[Callable[[str], None]] = None,
     source: HotelSourceName = "booking",
     currency: Optional[str] = None,
+    sort: HotelSort = "price",
     near: Optional[Tuple[float, float]] = None,
     max_distance_km: Optional[float] = None,
     cancel: Optional[threading.Event] = None,
     deadline_seconds: Optional[float] = None,
 ) -> HotelSearchReport:
+    validate_hotel_sort(sort, near)
     near = validate_near(near)
     max_distance_km = validate_max_distance(max_distance_km, near)
     validate_hotel_search_args(queries, top=top, source=source)
@@ -551,7 +597,9 @@ def search_hotels(
             max_distance_km=max_distance_km,
         )
     if source == "google":
-        hotel_source: _HotelSource = GoogleHotelsSource(currency=currency)
+        hotel_source: _HotelSource = GoogleHotelsSource(
+            currency=currency, public_page=True, widen=near is not None or top > 18
+        )
         provider: HotelProvider = "google-hotels"
         applied_filters = build_google_filters
         delay_seconds = sweep_inter_query_delay_seconds
@@ -591,6 +639,7 @@ def search_hotels(
             currency=currency,
             progress=progress,
             provider=provider,
+            sort=sort,
             applied_filters=applied_filters,
             delay_seconds=delay_seconds,
             fetch_backend=fetch_backend,

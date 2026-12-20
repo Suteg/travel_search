@@ -349,7 +349,7 @@ class ProviderFailureRegressions(unittest.TestCase):
         self.assertTrue(error.rate_limited)
         session.new_page.assert_not_called()
 
-    def test_detail_source_already_running_can_finish_after_cooldown_is_recorded(self):
+    def test_detail_source_finishes_current_page_but_stops_before_next_during_cooldown(self):
         session = MagicMock()
         source = GoogleFlightsSource(
             Path(os.environ["VIAJANTE_STATE_DIR"]), session=session, currency="USD"
@@ -357,10 +357,13 @@ class ProviderFailureRegressions(unittest.TestCase):
         page = session.new_page.return_value
         page.url = "https://www.google.com/travel/flights"
         page.evaluate.return_value = "<main>fixture</main>"
-        source._fetch_html(page.url)
-        note_rate_limited()
-        source._fetch_html(page.url)
-        self.assertEqual(session.new_page.call_count, 2)
+        page.get_by_text.return_value.first.is_visible.return_value = False
+        page.goto.side_effect = lambda *a, **kw: note_rate_limited()
+        self.assertEqual(source._fetch_html(page.url), "<main>fixture</main>")
+        with self.assertRaises(GoogleFlightsBlocked) as caught:
+            source._fetch_html(page.url)
+        self.assertFalse(caught.exception.diagnostics["request_sent"])
+        session.new_page.assert_called_once()
 
     def test_hidden_city_429_preserves_rate_limited_flag(self):
         report = skiplagged.search_hidden_city("JFK", "LHR", FUTURE, rpc=lambda *_: (429, {}, ""))

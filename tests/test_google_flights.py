@@ -512,6 +512,15 @@ def _http_page(inner: str) -> str:
 
 
 class HttpSweepParseTests(unittest.TestCase):
+    def test_block_message_omits_redirect_and_search_parameters(self) -> None:
+        response = google_flights.SweepHttpResponse(
+            200, "unusual traffic", "https://consent.google.com/c/o?continue=private"
+        )
+        with self.assertRaises(GoogleFlightsBlocked) as ctx:
+            google_flights.raise_for_sweep_response(response, "https://google.com/?q=private")
+        self.assertIn("consent.google.com", str(ctx.exception))
+        self.assertNotIn("private", str(ctx.exception))
+
     def test_http_body_yields_the_same_raw_cards(self) -> None:
         html = _http_page(build_results_page(build_card(price="€39", airline="Vueling")))
         cards = parse_http_flight_cards(html)
@@ -1896,6 +1905,21 @@ class MultiCityDetailTests(unittest.TestCase):
     @staticmethod
     def _source(page) -> GoogleFlightsSource:
         return GoogleFlightsSource(Path("."), session=_MultiSession(page), currency="GBP")  # type: ignore[arg-type]
+
+    def test_round_trip_detail_uses_the_return_board_price(self) -> None:
+        first = _multi_board_html(
+            [("LHR", "JFK", "AA", "103", "20261110", "10:15 AM on Tue, Nov 10", "£500")]
+        )
+        last = _multi_board_html(
+            [("JFK", "LHR", "BA", "112", "20261114", "9:00 AM on Sat, Nov 14", "£795")]
+        )
+        trip = RoundTrip("LHR", "JFK", date(2026, 11, 10), date(2026, 11, 14))
+        source = self._source(_MultiPage([first, last]))
+        cards = source.fetch(trip)
+        self.assertEqual(
+            [(c.price, c.flight_numbers) for c in cards], [("£795", ("AA103", "BA112"))]
+        )
+        self.assertEqual(source.metadata_for(trip), (None, True))
 
     def test_two_leg_package_uses_last_board_total(self) -> None:
         board1 = _multi_board_html(

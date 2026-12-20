@@ -1,11 +1,11 @@
-"""Google Hotels sweep source: owned AtySUc RPC on a Chrome TLS session."""
+"""Google Hotels search over public pages or the compact RPC transport."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from typing import Optional
 
-from viajante.control import SearchDeadline, note_cut
+from viajante.control import SearchDeadline, checkpoint, note_cut
 from viajante.google_flights import (
     COOLDOWN_UNCHECKED,
     NOT_SENT,
@@ -32,6 +32,7 @@ from viajante.google_hotels_rpc import (
     _looks_blocked,
     build_hotels_request,
     parse_hotels_page,
+    parse_public_stay,
 )
 from viajante.google_hotels_url import hotel_navigation_params
 from viajante.models import (
@@ -83,7 +84,7 @@ def _widening_block(exc: HotelsBlocked) -> SearchError:
 
 
 class GoogleHotelsSource:
-    """Sweep source: compact AtySUc parse. No Chromium."""
+    """Public search and compact transport share one card decoder."""
 
     def __init__(
         self,
@@ -92,11 +93,15 @@ class GoogleHotelsSource:
         currency: str,
         client: Optional[SweepHttpClient] = None,
         timeout: float = HTTP_TIMEOUT_SECONDS,
+        widen: bool = False,
+        public_page: bool = False,
     ) -> None:
         self._html_lang = html_lang
         self._currency = currency
         self._injected_client = client
         self._timeout = timeout
+        self._widen = widen
+        self._public_page = public_page
         self._cooldown = COOLDOWN_UNCHECKED
 
     def fetch(
@@ -107,16 +112,44 @@ class GoogleHotelsSource:
     ) -> HotelPage:
         del applied
         client = self._ensure_client()
-        # A price-sorted page is mostly low-rated when min_rating is named, so the
-        # relevance page rides the same multiplexed round-trip to widen the pool.
-        sorts = [SORT_LOWEST_PRICE] + ([SORT_RELEVANCE] if query.min_rating is not None else [])
-        posts = []
+        # A price-sorted page alone omits many properties relevant to local filters.
+        sorts: list[Optional[int]] = [SORT_LOWEST_PRICE]
+        if self._widen or query.min_rating is not None or query.adults > 2 or query.rooms > 1:
+            sorts.append(SORT_RELEVANCE)
+        posts: list[SweepPost] = []
+        urls: list[str] = []
         for sort in sorts:
+            if self._public_page:
+                params = hotel_navigation_params(
+                    query, currency=self._currency, html_lang=self._html_lang, sort=sort
+                )
+                urls.append(f"{HOTELS_SEARCH_URL}?{params}")
+                continue
             url, body = build_hotels_request(
                 query, html_lang=self._html_lang, currency=self._currency, sort=sort
             )
             posts.append(SweepPost(url, body, HOTELS_POST_HEADERS))
-        responses = dispatch_posts(client, posts, timeout=self._timeout)
+            urls.append(url)
+
+        def decode(response: SweepHttpResponse, url: str) -> HotelPage:
+            return self._page(response, url, (query, self._currency) if self._public_page else None)
+
+        def send(indices: list[int]) -> list[SweepHttpResponse]:
+            if not self._public_page:
+                return dispatch_posts(client, [posts[i] for i in indices], timeout=self._timeout)
+            # Public pages are always sequential, including a rating threshold.
+            (index,) = indices
+            try:
+                return [client.get(urls[index], timeout=self._timeout)]
+            except SearchDeadline:
+                raise
+            except Exception as exc:
+                return [SweepHttpResponse(SWEEP_TRANSPORT_STATUS, type(exc).__name__, urls[index])]
+
+        # For optional widening, establish the price page before spending
+        # another request. A rejected or blocked first page stops here.
+        deferred = len(urls) == 2 and (self._public_page or query.min_rating is None)
+        responses = send([0] if deferred else list(range(len(urls))))
         lost = [i for i, r in enumerate(responses) if _transient(r)]
         blocked = any(is_rate_limited_response(response) for response in responses)
         if lost and not blocked:
@@ -126,7 +159,7 @@ class GoogleHotelsSource:
             client = self._ensure_client()
             for i, again in zip(
                 lost,
-                dispatch_posts(client, [posts[i] for i in lost], timeout=self._timeout),
+                send(lost),
                 strict=True,
             ):
                 responses[i] = again
@@ -139,13 +172,43 @@ class GoogleHotelsSource:
             _transient(responses[0])
             or (responses[0].status in {403, 503} and not is_rate_limited_response(responses[0]))
         ):
-            self._page(blocked_response, blocked_response.url)
-        first = self._page(responses[0], posts[0].url)
+            decode(blocked_response, blocked_response.url)
+        try:
+            first = decode(responses[0], urls[0])
+        except EmptyHotelResults:
+            if deferred:
+                checkpoint()
+                responses.extend(send([1]))
+            if len(responses) < 2:
+                raise
+            # A price-page miss cannot prove the relevance page empty.
+            first = decode(responses[1], urls[1])
+            responses = responses[:1]
+            urls = urls[:1]
+        else:
+            if deferred:
+                try:
+                    checkpoint()
+                    responses.extend(send([1]))
+                except SearchDeadline:
+                    note_cut()
+                    urls = urls[:1]
+                except Exception as exc:
+                    responses.append(
+                        SweepHttpResponse(SWEEP_TRANSPORT_STATUS, type(exc).__name__, urls[1])
+                    )
         cards = list(first.cards[:limit])
         page_errors = []
-        for post, response in zip(posts[1:], responses[1:], strict=True):
+        for extra_url, response in zip(urls[1:], responses[1:], strict=True):
             try:
-                cards.extend(self._page(response, post.url).cards[:limit])
+                extra = decode(response, extra_url)
+                if (
+                    first.resolved_place
+                    and extra.resolved_place
+                    and first.resolved_place != extra.resolved_place
+                ):
+                    raise HotelsParseMiss("Google resolved the second page to a different place.")
+                cards.extend(extra.cards[:limit])
             except SearchDeadline:
                 note_cut()
                 continue
@@ -177,7 +240,9 @@ class GoogleHotelsSource:
         )
 
     @staticmethod
-    def _page(response: SweepHttpResponse, url: str) -> HotelPage:
+    def _page(
+        response: SweepHttpResponse, url: str, stay: tuple[HotelQuery, str] | None = None
+    ) -> HotelPage:
         if response.deadline:
             raise SearchDeadline()
         advice = response.rate_limit
@@ -216,6 +281,8 @@ class GoogleHotelsSource:
             raise SweepTransportError(f"Google Hotels HTTP {response.status} from {url}")
         if response.status >= 400:
             raise HotelsParseMiss(f"hotel HTTP {response.status}")
+        if stay is not None:
+            return parse_public_stay(response.text, *stay)
         return parse_hotels_page(response.text)
 
     def reset(self) -> None:

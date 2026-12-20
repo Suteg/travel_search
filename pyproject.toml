@@ -24,7 +24,7 @@ Issues = "https://github.com/felipebasurto/viajante/issues"
 Changelog = "https://github.com/felipebasurto/viajante/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-mcp = ["mcp>=2.3.0,<3"]
+mcp = ["mcp>=2.3.0,<3", "posthog>=8,<9"]
 browser = ["playwright==1.65.2"]
 
 [project.scripts]
@@ -59,12 +59,13 @@ no_implicit_optional = true
 
 [[tool.mypy.overrides]]
 # Optional extras; the package imports them lazily and they may not be installed.
-module = ["playwright.*", "mcp.*"]
+module = ["playwright.*", "mcp.*", "posthog.*"]
 ignore_missing_imports = true
 
 [dependency-groups]
 dev = [
     "mcp>=2.3.0,<3",
+    "posthog>=8,<9",
     "playwright==1.65.2",
     "mypy==2.4.1",
     "pre-commit>=4.3.0",

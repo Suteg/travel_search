@@ -518,8 +518,13 @@ class ChromeSweepClient:
         send: Any,
         timeout: float,
         cancel_event: Optional[threading.Event] = None,
+        *,
+        request_url: str = "",
     ) -> SweepHttpResponse:
         _raise_if_cancelled(cancel_event)
+        # Another process may have recorded a block since this search began.
+        if request_url and not self._proxied and (active := rate_limit_status()) is not None:
+            return _CooldownClient(active)._answer(request_url)
         response = await send()
         _raise_if_cancelled(cancel_event)
         if _is_consent_interstitial(str(response.url)) and await self._dismiss_consent(
@@ -534,7 +539,9 @@ class ChromeSweepClient:
             return out
         _raise_if_cancelled(cancel_event)
         if out.status == 429:
-            state = note_rate_limited(_retry_after_seconds(response), endpoint=str(response.url))
+            state = note_rate_limited(
+                _retry_after_seconds(response), endpoint=request_url or str(response.url)
+            )
             out = replace(
                 out,
                 rate_limit=rate_limit_advice(state),
@@ -543,7 +550,7 @@ class ChromeSweepClient:
             )
         elif out.status == 200 and raw_rpc_error_status(out.text) == RPC_THROTTLE_STATUS:
             state = note_rate_limited(
-                basis="heuristic_rpc_13", cause="rpc_13", endpoint=str(response.url)
+                basis="heuristic_rpc_13", cause="rpc_13", endpoint=request_url or str(response.url)
             )
             out = replace(
                 out,
@@ -552,7 +559,7 @@ class ChromeSweepClient:
                 retry_until=recorded_expiry(state),
             )
         elif out.status == 200 and ds1_error_frame_status(out.text) == RPC_THROTTLE_STATUS:
-            repeated = note_repeated_throttle(endpoint=str(response.url))
+            repeated = note_repeated_throttle(endpoint=request_url or str(response.url))
             if repeated is None:
                 out = replace(out, throttle_observed=True)
             else:
@@ -578,6 +585,7 @@ class ChromeSweepClient:
             lambda: self._session.get(url, timeout=timeout, allow_redirects=True),
             timeout,
             cancel_event,
+            request_url=url,
         )
 
     async def _apost(
@@ -598,6 +606,7 @@ class ChromeSweepClient:
             ),
             timeout,
             cancel_event,
+            request_url=url,
         )
 
     def get(self, url: str, *, timeout: float) -> SweepHttpResponse:
@@ -821,7 +830,9 @@ def is_rate_limited_response(response: SweepHttpResponse) -> bool:
 
 def _raise_if_blocked(response: SweepHttpResponse, fallback_url: str) -> None:
     status, body = response.status, response.text
-    final_url, advice = response.url, response.rate_limit
+    fallback_url = urlsplit(fallback_url)._replace(query="", fragment="").geturl()
+    final_url = urlsplit(response.url)._replace(query="", fragment="").geturl()
+    advice = response.rate_limit
     if status == SWEEP_TRANSPORT_STATUS:
         raise SweepTransportError(
             f"Google Flights request failed before any response: {body}",
@@ -849,6 +860,11 @@ def _raise_if_blocked(response: SweepHttpResponse, fallback_url: str) -> None:
             f"Google Flights could not return this search "
             f"from {urlsplit(fallback_url).netloc}{urlsplit(fallback_url).path}. "
             "Wait a minute and retry this one search."
+        )
+    if response.blocked and urlsplit(final_url).hostname == "consent.google.com":
+        raise GoogleFlightsBlocked(
+            "Google Flights requires a browser to reject cookies at consent.google.com. "
+            "Run one explicit --fetch detail search with Chromium, then repeat the public query."
         )
     if response.blocked:
         raise GoogleFlightsBlocked(

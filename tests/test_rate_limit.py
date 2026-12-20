@@ -584,6 +584,48 @@ class SearchCacheTests(unittest.TestCase):
 
 
 class CooldownProvenanceTests(_StateDir):
+    def test_browser_shopping_error_stops_before_the_next_board(self):
+        from pathlib import Path
+
+        from viajante.google_flights_detail import GoogleFlightsSource
+
+        source = GoogleFlightsSource(Path(self._tmp.name), currency="EUR")
+        response = MagicMock(
+            status=200,
+            url="https://www.google.com/_/FlightsFrontendUi/data/travel.frontend.flights.FlightsFrontendService/GetShoppingResults?secret=x",
+        )
+        response.text.return_value = ")]}'\n" + json.dumps(
+            [["wrb.fr", None, None, None, None, [13, None, []]]]
+        )
+        source._observe(response)
+        with self.assertRaises(GoogleFlightsBlocked) as caught:
+            source._check_board(object())
+        self.assertEqual(caught.exception.diagnostics["rpc_status"], 13)
+        self.assertNotIn("secret", json.dumps(rate_limit_status()))
+        with self.assertRaises(GoogleFlightsBlocked) as next_call:
+            source._check_pause()
+        self.assertEqual(next_call.exception.diagnostics["attempts"], 0)
+
+    def test_redirect_preserves_origin_and_stops_followup_work(self) -> None:
+        client = ChromeSweepClient.__new__(ChromeSweepClient)
+        client._proxied = False
+        calls = []
+
+        async def send():
+            calls.append(1)
+            response = _FakeHttpResponse("", 429)
+            response.url = "https://www.google.com/sorry/index"
+            return response
+
+        url = "https://www.google.com/_/TravelFrontendUi/data/batchexecute?secret=x"
+        result = asyncio.run(client._exchange(send, 1.0, request_url=url))
+        self.assertIn("Google Hotels", result.rate_limit)
+        self.assertNotIn("secret", json.dumps(rate_limit_status()))
+        stopped = asyncio.run(client._exchange(send, 1.0, request_url=CALENDAR_URL))
+        self.assertFalse(stopped.request_sent)
+        self.assertEqual(stopped.attempts, 0)
+        self.assertEqual(calls, [1])
+
     def test_the_record_names_the_writing_version_and_endpoint_without_a_query(self) -> None:
         state = note_rate_limited(
             now=T0,

@@ -245,6 +245,13 @@ class FailureClassificationTests(unittest.TestCase):
         self.assertEqual(error.code, SearchErrorCode.MARKUP_DRIFT)
         self.assertIn("no results grid", error.message)
 
+    def test_failed_query_is_not_complete_coverage(self):
+        query = FlightQuery("JFK", "LHR", date(2027, 1, 23))
+        failure = QueryFailure(query, classify_failure(GoogleFlightsMarkupError("missing board")))
+        report = SearchReport(datetime(2026, 11, 1), (failure,), currency="USD")
+        self.assertFalse(report.coverage.complete)
+        self.assertEqual(report.coverage.stopping_reason, "partial_results")
+
     def test_http_blocks_are_blocked(self) -> None:
         error = classify_failure(GoogleFlightsBlocked("consent wall"))
         self.assertEqual(error.code, SearchErrorCode.BLOCKED)

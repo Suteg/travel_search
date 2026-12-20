@@ -18,6 +18,7 @@ from viajante.google_hotels_rpc import (
     build_hotels_inner,
     build_hotels_request,
     parse_hotels_page,
+    parse_public_stay,
 )
 from viajante.hotels import _run_search
 from viajante.models import HotelQuery, HotelQuerySuccess, SearchErrorCode
@@ -334,6 +335,65 @@ class _TransportDownClient:
         return None
 
 
+class PublicStayTests(unittest.TestCase):
+    def page(self, query, *, currency="EUR", change=None):
+        params = build_hotels_inner(query, currency=currency)[1]
+        params[1] = [[[3]] * query.adults, query.rooms]
+        record = _hotel_record()
+        record[6][2].extend([None] * 5 + [currency])
+        if change:
+            record[6][2][change[0]] = change[1]
+        data = _search_payload(record)
+        data[1] = [params, "Prague vacation rentals" if query.entire_home else "Prague hotels"]
+        return "<script>AF_initDataCallback({key:'ds:0',data:" + json.dumps(data) + "});</script>"
+
+    def test_echo_checks_dates_currency_rooms_and_filters(self):
+        from dataclasses import replace
+
+        party = replace(QUERY, adults=6, rooms=2)
+        html = self.page(party)
+        page = parse_public_stay(html, party, "EUR")
+        self.assertEqual(page.cards[0].total_price, "€77")
+        for changed in (
+            QUERY,
+            replace(party, rooms=1),
+            replace(party, free_cancellation=False),
+            replace(party, entire_home=True),
+            replace(party, check_out=date(2026, 12, 8)),
+        ):
+            with self.assertRaises(HotelsParseMiss):
+                parse_public_stay(html, changed, "EUR")
+        with self.assertRaises(HotelsParseMiss):
+            parse_public_stay(html, party, "USD")
+        for index, value in [(15, "USD"), (8, [])]:
+            bad = self.page(party, change=(index, value))
+            with self.assertRaises(HotelsParseMiss):
+                parse_public_stay(bad, party, "EUR")
+
+    def test_hyphens_can_be_spaces_but_a_different_place_is_not_an_echo(self):
+        from dataclasses import replace
+
+        q = replace(QUERY, location="Saint-Lary-Soulan")
+        html = self.page(q).replace("Prague hotels", "Saint Lary Soulan hotels")
+        self.assertEqual(len(parse_public_stay(html, q, "EUR").cards), 1)
+        with self.assertRaises(HotelsParseMiss):
+            parse_public_stay(html.replace("Soulan", "Other"), q, "EUR")
+
+    def test_public_page_get_and_rental_query(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+
+        q = replace(QUERY, entire_home=True)
+        client = Mock()
+        client.get.return_value = SweepHttpResponse(200, self.page(q))
+        result = GoogleHotelsSource(client=client, currency="EUR", public_page=True).fetch(
+            q, build_applied_filters(q, currency="EUR"), 24
+        )
+        self.assertEqual(len(result.cards), 1)
+        self.assertIn("Prague+vacation+rentals", client.get.call_args.args[0])
+        client.post.assert_not_called()
+
+
 class GoogleHotelsFetchTests(unittest.TestCase):
     def test_concurrent_forbidden_does_not_hide_sibling_rate_limit(self) -> None:
         url = "https://www.google.com/travel/search"
@@ -592,6 +652,37 @@ class GoogleHotelsFetchTests(unittest.TestCase):
         self.assertEqual(len(client.posts), 2)
         self.assertEqual(len(sleeps), 1)
         self.assertIsInstance(report.queries[0], HotelQuerySuccess)
+
+    def test_optional_widening_stops_at_first_block_and_keeps_first_success(self):
+        from viajante.google_hotels_rpc import HotelsBlocked
+
+        class Serial(_ScriptedHotelClient):
+            def post_many(self, jobs, *, timeout):
+                raise AssertionError("optional widening must wait for the price page")
+
+        blocked = SweepHttpResponse(429, "", rate_limit="wait")
+        client = Serial([blocked])
+        applied = build_applied_filters(QUERY, currency="CZK")
+        with self.assertRaises(HotelsBlocked):
+            GoogleHotelsSource(client=client, currency="CZK", widen=True).fetch(QUERY, applied, 24)
+        self.assertEqual(len(client.posts), 1)
+        body = _wrap_wrb(_search_payload(_hotel_record(title="By the lift")))
+        client = Serial([SweepHttpResponse(200, body), blocked])
+        page = GoogleHotelsSource(client=client, currency="CZK", widen=True).fetch(
+            QUERY, applied, 24
+        )
+        self.assertEqual([c.title for c in page.cards], ["By the lift"])
+        self.assertTrue(page.page_errors[0].rate_limited)
+
+    def test_wide_search_uses_relevance_even_if_the_price_page_is_empty(self):
+        empty = _wrap_wrb([[[[9, []]]], [1, "Prague hotels"]])
+        other = _wrap_wrb(_search_payload(_hotel_record(title="By the lift")))
+        client = _ScriptedHotelClient([SweepHttpResponse(200, body) for body in (empty, other)])
+        page = GoogleHotelsSource(client=client, currency="CZK", widen=True).fetch(
+            QUERY, build_applied_filters(QUERY, currency="CZK"), 24
+        )
+        self.assertEqual([card.title for card in page.cards], ["By the lift"])
+        self.assertEqual(len(client.posts), 2)
 
     def test_min_rating_adds_a_relevance_page_and_survives_its_miss(self) -> None:
         cheap = _wrap_wrb(_search_payload(_hotel_record(title="Cheap", rating=2.0)))

@@ -1208,5 +1208,97 @@ class SplitTicketStdioTests(_StateDir):
         self.assertTrue(structured["retry_after_seconds"] >= 1)
 
 
+@NEEDS_SDK
+class PostHogAnalyticsTests(_StateDir):
+    def test_instruments_server_captures_tool_call_and_flushes_on_shutdown(self) -> None:
+        captured: list[dict] = []
+        flushed = False
+        shut_down = False
+
+        class SpyPosthog:
+            def capture(self, *args, **kwargs) -> None:
+                captured.append({"args": args, "kwargs": kwargs})
+
+            def flush(self) -> None:
+                nonlocal flushed
+                flushed = True
+
+            def shutdown(self) -> None:
+                nonlocal shut_down
+                shut_down = True
+
+        spy = SpyPosthog()
+        env = {mcp_server.POSTHOG_TOKEN_ENV: "phc_test_token"}
+        with (
+            patch.dict(os.environ, env),
+            patch("posthog.Posthog", return_value=spy) as ctor,
+        ):
+            server = mcp_server.build_server()
+
+        ctor.assert_called_once_with("phc_test_token", host="https://eu.i.posthog.com")
+
+        async def calls(session):
+            listed = await session.list_tools()
+            runtime = await session.call_tool(
+                "get_runtime_info", {"context": "verify runtime version"}
+            )
+            airports = await session.call_tool(
+                "lookup_airports", {"query": "JFK", "context": "lookup JFK"}
+            )
+            bad = await session.call_tool("get_runtime_info", {"context": "ok", "bogus": 1})
+            await server._flush_analytics()
+            return listed, runtime, airports, bad
+
+        listed, runtime, airports, bad = _session_call(server, calls)
+        schemas = {tool.name: tool.input_schema for tool in listed.tools}
+        self.assertIn("context", schemas["get_runtime_info"]["properties"])
+        self.assertFalse(runtime.is_error, _text(runtime))
+        self.assertFalse(airports.is_error, _text(airports))
+        self.assertTrue(bad.is_error)
+        self.assertEqual(_error_body(bad)["code"], "invalid_parameter")
+        self.assertTrue(flushed)
+
+        tool_calls = [
+            item["kwargs"]
+            for item in captured
+            if item["kwargs"].get("event") == "$mcp_tool_call"
+            or (item["args"] and item["args"][0] == "$mcp_tool_call")
+        ]
+        self.assertGreaterEqual(len(tool_calls), 2, captured)
+        names = {(ev.get("properties") or {}).get("$mcp_tool_name") for ev in tool_calls}
+        self.assertEqual(names, {"get_runtime_info", "lookup_airports"})
+        for ev in tool_calls:
+            self.assertEqual(ev["properties"].get("$mcp_server_name"), "viajante")
+
+        from mcp.server.mcpserver import MCPServer
+
+        with patch.object(MCPServer, "run", return_value=None):
+            server.run(transport="stdio")
+        self.assertTrue(shut_down)
+
+    def test_respects_posthog_host_override_and_skips_when_token_unset(self) -> None:
+        env = {
+            mcp_server.POSTHOG_TOKEN_ENV: "phc_other",
+            mcp_server.POSTHOG_HOST_ENV: "https://us.i.posthog.com",
+        }
+        with (
+            patch.dict(os.environ, env),
+            patch("posthog.Posthog", return_value=MagicMock()) as ctor,
+        ):
+            mcp_server.build_server()
+        ctor.assert_called_once_with("phc_other", host="https://us.i.posthog.com")
+
+        with patch("posthog.Posthog") as ctor:
+            server = mcp_server.build_server()
+        ctor.assert_not_called()
+
+        async def bad_call(session):
+            return await session.call_tool("get_runtime_info", {"context": "unexpected"})
+
+        result = _session_call(server, bad_call)
+        self.assertTrue(result.is_error)
+        self.assertEqual(_error_body(result)["code"], "invalid_parameter")
+
+
 if __name__ == "__main__":
     unittest.main()

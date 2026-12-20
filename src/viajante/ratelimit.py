@@ -247,6 +247,13 @@ def _provenance(state: Mapping[str, object]) -> str:
     current = package_version()
     source = f"viajante {version}" if version else "a viajante that does not record its version"
     where = f" from {state['endpoint']}" if state.get("endpoint") else ""
+    if state.get("endpoint") in {
+        "www.google.com/_/TravelFrontendUi/data/batchexecute",
+        "www.google.com/travel/search",
+    }:
+        where += " (Google Hotels, shared Google cooldown)"
+    elif state.get("endpoint") == "www.google.com/travel/flights":
+        where += " (Google Flights, shared Google cooldown)"
     if version == current:
         return f"; recorded by {source}{where}"
     return (

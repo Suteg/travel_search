@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 from urllib.parse import quote, urlencode
 
+from viajante.google_flights_page import callback_data, page_tree
 from viajante.google_flights_rpc import first_wrb_data
+from viajante.google_hotels_url import hotel_search_text
 from viajante.models import FETCH_LANGUAGE, HotelPage, HotelQuery, RawHotelCard
 
 HOTELS_RPC_URL = "https://www.google.com/_/TravelFrontendUi/data/batchexecute"
@@ -135,6 +138,64 @@ HOTELS_POST_HEADERS = {
     "Origin": "https://www.google.com",
     "Referer": HOTELS_SEARCH_URL,
 }
+
+
+def _search_words(value: str) -> list[str]:
+    # The page echoes Saint-Lary-Soulan as Saint Lary Soulan.
+    return re.findall(r"\w+", value.casefold())
+
+
+def parse_public_stay(html: str, query: HotelQuery, currency: str) -> HotelPage:
+    """Read the public search page only when it echoes the requested stay."""
+    for script in page_tree(html).css("script"):
+        text = script.text()
+        if "ds:0" not in text:
+            continue
+        data = callback_data(text, "ds:0")
+        if data is not None:
+            break
+    else:
+        raise HotelsParseMiss("Google Hotels returned no search data.")
+    expected = build_hotels_inner(query, currency=currency)[1]
+    dates = expected[2][1][1]
+    try:
+        params, name = data[1][:2]
+        filters = params[4][0]
+        if not (
+            isinstance(name, str)
+            and _search_words(name) == _search_words(hotel_search_text(query))
+            and params[0] == expected[0]
+            and params[1] == [[[3]] * query.adults, query.rooms]
+            and params[2][1][1] == dates
+            and filters[6] == currency
+            and filters[3] == expected[4][0][3]
+        ):
+            raise HotelsParseMiss("Google Hotels changed the requested stay or filters.")
+    except (TypeError, IndexError, KeyError, ValueError) as exc:
+        raise HotelsParseMiss("Google Hotels did not confirm the requested stay.") from exc
+
+    records = _collect_hotel_records(data[0])
+    cards = []
+    for record in records:
+        card = _record_to_card(record)
+        if card is None:
+            continue
+        try:
+            quote = record[6][2]
+            verified = quote[8][:3] == dates and quote[15] == currency
+        except (TypeError, IndexError, KeyError):
+            verified = False
+        if not verified:
+            raise HotelsParseMiss("A hotel quote did not confirm dates and currency.")
+        cards.append(card)
+    if not cards:
+        # A search echo alone does not prove that the page loaded its inventory.
+        raise HotelsParseMiss("Google Hotels returned no verifiable stay totals.")
+    return HotelPage(
+        cards=tuple(cards),
+        resolved_place=_resolved_place(records[0]),
+        place_bounds=_place_bounds(records[0]),
+    )
 
 
 def parse_hotels_page(text: str) -> HotelPage:

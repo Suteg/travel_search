@@ -15,6 +15,7 @@ from viajante.consent import (
     CONSENT_MAX_AGE_SECONDS,
     is_reject_form,
     restore_consent_cookies,
+    save_browser_rejection,
     save_consent_cookies,
 )
 from viajante.google_flights import ChromeSweepClient
@@ -92,6 +93,15 @@ class ConsentStateTests(unittest.TestCase):
         self.assertTrue(is_reject_form({"set_eom": "true", "set_sc": "false"}))
         self.assertFalse(is_reject_form({"set_eom": "true", "set_sc": "true"}))
         self.assertFalse(is_reject_form({"set_sc": "true"}))
+
+    def test_browser_rejection_requires_google_return_and_only_keeps_socs(self) -> None:
+        jar = [self._cookie(expires=NOW + 90), self._cookie(name="SID", expires=NOW + 90)]
+        page = SimpleNamespace(url=INTERSTITIAL, context=SimpleNamespace(cookies=lambda: jar))
+        with patch("viajante.consent.time.time", return_value=NOW):
+            self.assertEqual(save_browser_rejection(page), 0)
+            page.url = RESULTS
+            self.assertEqual(save_browser_rejection(page), 1)
+        self.assertEqual(json.loads(self.path.read_text())["cookies"], [jar[0]])
 
     def test_save_keeps_only_the_consent_cookie(self) -> None:
         session = SimpleNamespace(cookies=FakeCookies())

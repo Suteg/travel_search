@@ -123,8 +123,6 @@ def _text(result: Any) -> str:
 def _check_error(result: Any) -> None:
     if isinstance(result, dict) and result.get("isError"):
         message = _text(result).strip() or "Skiplagged hotel tool error"
-        if "no matching city" in message.casefold():
-            raise SkiplaggedNoHotels(message)
         raise SkiplaggedRejected(message)
 
 
@@ -160,6 +158,19 @@ def _priced_in_usd(card: Mapping[str, Any]) -> bool:
     return not isinstance(currency, str) or currency.strip().upper() == SKIPLAGGED_HOTEL_CURRENCY
 
 
+def _display_address(value: object) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+
+    # Some provider addresses are title-cased after UTF-8 was read as Latin-1.
+    # Limit repair to complete, reversible two-byte sequences.
+    def decode(match: re.Match[str]) -> str:
+        pair = match.group()
+        return (pair[0].upper() + pair[1]).encode("latin-1").decode("utf-8")
+
+    return re.sub(r"[ÃãÂâ][\xa0-\xbf]", decode, value)
+
+
 def parse_search_page(result: Any) -> HotelPage:
     _check_error(result)
     structured = result.get("structuredContent") if isinstance(result, dict) else None
@@ -187,7 +198,7 @@ def parse_search_page(result: Any) -> HotelPage:
         parsed.append(
             RawHotelCard(
                 title=name,
-                address=card.get("location") if isinstance(card.get("location"), str) else None,
+                address=_display_address(card.get("location")),
                 total_price=row["total"],
                 rating=row["rating"],
                 details=", ".join(a for a in amenities if isinstance(a, str))
@@ -238,7 +249,13 @@ class SkiplaggedHotelsSource:
             url=self._url,
             tool=SKIPLAGGED_HOTELS_TOOL,
         )
-        return parse_search_page(result)
+        page = parse_search_page(result)
+        try:
+            _validate_place(query.location, page, _text(result))
+        except SkiplaggedNoHotels as exc:
+            # A different destination says nothing about availability here.
+            raise SkiplaggedRejected(str(exc)) from exc
+        return page
 
     def reset(self) -> None:
         return None
@@ -644,41 +661,11 @@ def _longest_catalogue_city(place: str) -> tuple[Optional[str], tuple]:
     return None, ()
 
 
-def resolve_hotel_id(
-    name: str,
-    city: str,
-    check_in: date,
-    check_out: date,
-    *,
-    adults: int,
-    rooms: int = 1,
-    rpc: RpcPost = _rpc_post,
-) -> tuple[int, str]:
-    """Skiplagged id of the one hotel in ``city`` whose name matches ``name`` exactly.
-
-    The match is on the normalized name only (case, accents and punctuation ignored). Zero or
-    several matches are typed errors that list what Skiplagged returned; nothing is guessed.
-    ``city`` is ``City`` or ``City, qualifier``. A qualifier is an ISO country (``UK`` is
-    ``GB``) or an English country or region name (``France``, ``Texas``).
-    """
-    result = _call_mcp(
-        {
-            "city": city,
-            "checkin": check_in.isoformat(),
-            "checkout": check_out.isoformat(),
-            "numAdults": adults,
-            "numRooms": rooms,
-            "limit": PAGE_LIMIT,
-            "sort": "price",
-        },
-        rpc=rpc,
-        tool=SKIPLAGGED_HOTELS_TOOL,
-    )
-    page = parse_search_page(result)
+def _validate_place(city: str, page: HotelPage, text: str) -> None:
     requested_city = city.split(",", 1)[0].strip()
     requested_canonical = canonical_city_name(requested_city)
     suffix = city.split(",", 1)[1].strip() if "," in city else ""
-    heading = _provider_city_heading(_text(result))
+    heading = _provider_city_heading(text)
     if heading and _normalized_name(canonical_city_name(heading[0])) != _normalized_name(
         requested_canonical
     ):
@@ -760,6 +747,40 @@ def resolve_hotel_id(
             f"Skiplagged resolved {city!r} to a different country; "
             "the requested city was not searched. Nothing was guessed."
         )
+
+
+def resolve_hotel_id(
+    name: str,
+    city: str,
+    check_in: date,
+    check_out: date,
+    *,
+    adults: int,
+    rooms: int = 1,
+    rpc: RpcPost = _rpc_post,
+) -> tuple[int, str]:
+    """Skiplagged id of the one hotel in ``city`` whose name matches ``name`` exactly.
+
+    The match is on the normalized name only (case, accents and punctuation ignored). Zero or
+    several matches are typed errors that list what Skiplagged returned; nothing is guessed.
+    ``city`` is ``City`` or ``City, qualifier``. A qualifier is an ISO country (``UK`` is
+    ``GB``) or an English country or region name (``France``, ``Texas``).
+    """
+    result = _call_mcp(
+        {
+            "city": city,
+            "checkin": check_in.isoformat(),
+            "checkout": check_out.isoformat(),
+            "numAdults": adults,
+            "numRooms": rooms,
+            "limit": PAGE_LIMIT,
+            "sort": "price",
+        },
+        rpc=rpc,
+        tool=SKIPLAGGED_HOTELS_TOOL,
+    )
+    page = parse_search_page(result)
+    _validate_place(city, page, _text(result))
     wanted = _normalized_name(name)
     hits = [card for card in page.cards if wanted and _normalized_name(card.title) == wanted]
     if len(hits) == 1 and hits[0].provider_id:

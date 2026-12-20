@@ -128,7 +128,7 @@ class PlainSentenceTests(unittest.TestCase):
     def test_empty_notes_name_a_next_step(self) -> None:
         self.assertIn("Try other dates or airports", EMPTY_NOTES["provider_empty"])
         self.assertIn("fewer filters", EMPTY_NOTES["filtered_out"])
-        self.assertIn("Don't search again until then", EMPTY_NOTES["not_loaded"])
+        self.assertNotIn("until then", EMPTY_NOTES["not_loaded"])
 
     def test_checked_bags_are_refused_in_plain_words(self) -> None:
         query = FlightQuery("JFK", "LHR", DAY, bags=2)

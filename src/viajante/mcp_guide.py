@@ -469,6 +469,7 @@ named place; ask rather than substitute a nearby town. Hotel total_price is a
 total-stay quote, not per person. Only claim the requested party total when
 priced_adults agrees; unknown is unverified. General property descriptions do
 not prove a private room. Check finalists' room rates and actual sleeping layout.
+sort="distance" requires near and puts unknown distances last.
 near names a reference point; max_distance_km requires it and excludes unknown
 coordinates before ranking. Distances are straight lines, not walking routes.
 Read resolved_place and report an unexpected place. Do not infer a city center.

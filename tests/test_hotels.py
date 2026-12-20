@@ -3,6 +3,7 @@ from __future__ import annotations
 import _isolate  # noqa: F401
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from random import Random
@@ -154,6 +155,12 @@ class HotelLoopPacingTests(unittest.TestCase):
 
 
 class PureHotelLogicTests(unittest.TestCase):
+    def test_restaurant_only_tag_does_not_qualify_as_a_stay(self) -> None:
+        restaurant = replace(offer(), place_types=("restaurant",))
+        self.assertFalse(_is_eligible(restaurant, query()))
+        mixed = replace(offer(), place_types=("hotel", "restaurant"))
+        self.assertTrue(_is_eligible(mixed, query()))
+
     def test_a_price_quoted_in_another_iso_code_is_never_labelled_with_the_requested_one(
         self,
     ) -> None:
@@ -471,6 +478,7 @@ class HotelOrchestrationTests(unittest.TestCase):
         self.assertIsInstance(result, HotelQueryFailure)
         assert isinstance(result, HotelQueryFailure)
         self.assertEqual(result.error.code, SearchErrorCode.FETCH_FAILED)
+        self.assertIn("property cards", result.error.message)
         self.assertEqual(len(source.fetch_calls), 1)
         self.assertEqual(source.reset_calls, 1)
         self.assertEqual(sleeps, [])
@@ -833,6 +841,17 @@ def _two_stays(first: Sequence[RawHotelCard], second: Sequence[RawHotelCard], **
 
 class HotelDistanceTests(unittest.TestCase):
     OLD_TOWN = (50.0875, 14.4213)
+
+    def test_distance_order_keeps_unknown_last_and_requires_a_point(self) -> None:
+        cards = [
+            _located("Blind", "40 €", None, None),
+            _located("Far", "50 €", 51.0, 14.4213),
+            _located("Near", "100 €", *self.OLD_TOWN),
+        ]
+        report = _two_stays(cards, cards, near=self.OLD_TOWN, sort="distance")
+        self.assertEqual([o.title for o in report.queries[0].offers], ["Near", "Far", "Blind"])
+        with self.assertRaisesRegex(ValueError, "requires"):
+            _two_stays(cards, cards, sort="distance")
 
     def test_distance_is_great_circle_km_to_the_named_point(self) -> None:
         from viajante.hotels import _distance_km

@@ -273,6 +273,40 @@ class BookingHotelsSourceTests(unittest.TestCase):
         self.assertEqual(button.click_timeouts, [3_000])
         self.assertEqual(page.wait_timeouts, [800])
 
+    def test_robot_landing_is_blocked_before_cards_or_empty(self):
+        page = FakePage(empty_selectors=(EMPTY_STATE_SELECTORS[0],))
+        page.html = (
+            '<script type="application/json">{"isRobotRequest":true,'
+            '"isNormalRequest":false,"isLanding":true}</script>'
+        )
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(booking_module.BookingBlocked):
+            self.source_for(page, Path(tmp)).fetch(
+                query(), build_applied_filters(query(), currency="EUR"), 24
+            )
+        self.assertTrue(page.closed)
+
+    def test_city_redirect_without_stay_fails_before_waiting(self):
+        page = FakePage()
+        page.url = "https://www.booking.com/city/fr/example.en-gb.html"
+        with self.assertRaisesRegex(booking_module.BookingStayMismatch, "city page"):
+            booking_module._check_stay_dates(page, query())
+
+    def test_wrong_dates_reject_even_a_recognized_empty_state(self) -> None:
+        day = FakeLocator(count=1, visible=True)
+        page = FakePage(
+            empty_selectors=(EMPTY_STATE_SELECTORS[0],),
+            locators={'[data-testid="date-display-field-start"]': day},
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(day, "inner_text", create=True, return_value="Sun 20 Dec"),
+        ):
+            with self.assertRaisesRegex(booking_module.BookingStayMismatch, "2026-12-04"):
+                self.source_for(page, Path(tmp)).fetch(
+                    query(), build_applied_filters(query(), currency="EUR"), 24
+                )
+        self.assertTrue(page.closed)
+
     def test_selector_timeout_closes_page_and_propagates(self) -> None:
         page = FakePage(wait_error=RuntimeError("selector timeout"))
 

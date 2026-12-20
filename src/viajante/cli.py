@@ -76,6 +76,7 @@ from viajante.hotels import (
     resolve_hotel_currency,
     search_hotels,
     validate_hotel_search_args,
+    validate_hotel_sort,
     validate_max_distance,
     validate_near,
 )
@@ -321,9 +322,14 @@ def _parse_near(raw: Optional[str]) -> Optional[Tuple[float, float]]:
 def _validate_hotel_args(args: argparse.Namespace) -> Tuple[HotelQuery, ...]:
     if args.top <= 0:
         raise ValueError("--top must be a positive integer")
+    if getattr(args, "source", None) is None:
+        # Keep Booking-specific comparisons and its 10-point rating scale usable.
+        booking_only = args.compare_cancellation or (args.min_rating or 0) > 5
+        args.source = "booking" if booking_only else "google"
     queries = _build_hotel_queries(args)
     validate_hotel_search_args(queries, top=args.top, source=getattr(args, "source", "booking"))
     args.near = validate_near(_parse_near(getattr(args, "near", None)))
+    validate_hotel_sort(getattr(args, "sort", "price"), args.near)
     args.max_distance_km = validate_max_distance(getattr(args, "max_distance_km", None), args.near)
     args.currency = resolve_hotel_currency(
         getattr(args, "source", "booking"), getattr(args, "currency", None)
@@ -480,6 +486,7 @@ def _run_hotels(args: argparse.Namespace) -> int:
         source=getattr(args, "source", "booking"),
         currency=args.currency,
         near=args.near,
+        sort=args.sort,
         max_distance_km=args.max_distance_km,
     )
     _print_hotel_report(report)
@@ -646,7 +653,7 @@ def _add_save_flag(
     parser.add_argument("--save", default=None, metavar="FILE", help=help_text)
 
 
-def _add_hotel_filter_flags(parser: argparse.ArgumentParser) -> None:
+def _add_hotel_filter_flags(parser: argparse.ArgumentParser, *, standalone: bool = False) -> None:
     parser.add_argument("--rooms", type=int, default=1, help="Hotel rooms (default 1)")
     parser.add_argument(
         "--min-rating",
@@ -668,11 +675,15 @@ def _add_hotel_filter_flags(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--source",
-        default="booking",
+        default=None if standalone else "booking",
         choices=["booking", "google", "skiplagged"],
         help=(
-            "Hotel source. booking is the Playwright evidence path (CLI default). "
-            "google is the HTTP shortlist (MCP default). skiplagged is the opt-in "
+            (
+                "Google by default. Cancellation comparisons and ratings above 5 use Booking. "
+                if standalone
+                else "Booking by default. Google uses HTTP. "
+            )
+            + "Skiplagged is the opt-in "
             "Skiplagged MCP: USD only, up to 10 adults, no entire-home filter."
         ),
     )
@@ -1575,7 +1586,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "hotels",
         help=(
             "Hotel search (total-stay). Currency required (no origin airport). "
-            "Default Booking; --source google is HTTP."
+            "Google Hotels by default."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=HOTELS_EXAMPLES,
@@ -1605,7 +1616,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_TOP,
         help=f"Stays to show (default {DEFAULT_TOP})",
     )
-    _add_hotel_filter_flags(hotels)
+    _add_hotel_filter_flags(hotels, standalone=True)
+    hotels.add_argument("--sort", choices=("price", "distance"), default="price")
     hotels.add_argument(
         "--near",
         default=None,

@@ -214,10 +214,13 @@ class DateCalendarReport:
                 [row.error.code if row.error else None for row in self.days]
                 + [error.code for row in self.days for error in row.page_errors]
             )
+            missing = len({row.departure_date for row in self.days}) != expected
             coverage_complete = (
                 cut is None
                 and not scope_bound
-                and len({row.departure_date for row in self.days}) == expected
+                and not missing
+                and not failed
+                and not any(row.page_errors for row in self.days)
             )
             object.__setattr__(
                 self,
@@ -252,6 +255,8 @@ class DateCalendarReport:
                             "outbound candidates outside the first eight returned"
                             if scope_bound
                             else "dates missing from the requested window"
+                            if missing
+                            else None
                         )
                     ),
                 ),
@@ -341,10 +346,13 @@ class FlexSearchReport:
             ]
             cut = _deadline_stop(codes + [self.error.code if self.error else None])
             shop_cut = self.error is not None and self.error.code == SearchErrorCode.DEADLINE
+            missing = len({row.departure_date for row in self.days}) != expected
             coverage_complete = (
                 cut is None
                 and not scope_bound
-                and len({row.departure_date for row in self.days}) == expected
+                and not missing
+                and not failed
+                and not any(row.page_errors for row in self.days)
             )
             object.__setattr__(
                 self,
@@ -380,6 +388,8 @@ class FlexSearchReport:
                             "outbound candidates outside the first eight returned"
                             if scope_bound
                             else "dates missing from the requested flex window"
+                            if missing
+                            else None
                         )
                     ),
                 ),

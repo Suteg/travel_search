@@ -193,7 +193,10 @@ def describe_input(name: str, schema: dict) -> dict:
         if field == "route":
             pair = r"^\s*[A-Za-z]{3}\s*-\s*[A-Za-z]{3}\s*"
             value["pattern"] = pair + (":.+" if name == "search_split_tickets" else "$")
-        if field in _OPTIONS:
+        if name == "search_hotels" and field == "sort":
+            value["enum"] = ["price", "distance"]
+            prop["description"] = "Distance requires near. Unknown distances sort last."
+        elif field in _OPTIONS:
             value["enum"] = list(_OPTIONS[field])
         if field in _LIMITS:
             value["minimum"], value["maximum"] = _LIMITS[field]
