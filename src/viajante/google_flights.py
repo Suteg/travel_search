@@ -234,6 +234,26 @@ def _consent_reject_form(html: str, final_url: str) -> Optional[tuple[str, dict[
     return reject or accept
 
 
+def _consent_form_url(html: str, final_url: str) -> Optional[str]:
+    """Where the script-only consent page sends a client without JavaScript.
+
+    That page has buttons and no form. Its ``<noscript>`` refresh names the page with forms.
+    """
+    if not _is_consent_interstitial(final_url):
+        return None
+    for noscript in re.findall(r"<noscript>(.*?)</noscript>", html, re.S):
+        meta = LexborHTMLParser(noscript).css_first('meta[http-equiv="refresh"]')
+        content = (meta.attributes.get("content") or "") if meta is not None else ""
+        match = re.search(r"url\s*=\s*['\"]?([^'\"]+)", content, re.I)
+        if match is None:
+            continue
+        url = urljoin(final_url, match.group(1))
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.hostname == "consent.google.com":
+            return url
+    return None
+
+
 @dataclass(frozen=True)
 class SweepHttpResponse:
     status: int
@@ -421,6 +441,8 @@ class ChromeSweepClient:
     single HTTP/2 connection for all their streams.
     """
 
+    _consent_dismissals = 0
+
     def __init__(self, *, proxy: Optional[str] = None) -> None:
         import asyncio
 
@@ -498,10 +520,20 @@ class ChromeSweepClient:
         response: Any,
         timeout: float,
         cancel_event: Optional[threading.Event] = None,
+        sent_after: Optional[int] = None,
     ) -> bool:
+        """Decline the interstitial. ``sent_after`` is the dismissal count when it was requested."""
         async with self._consent_lock:
             _raise_if_cancelled(cancel_event)
+            if sent_after is not None and sent_after != self._consent_dismissals:
+                # Another request of this batch declined it after this one was sent.
+                return True
             parsed = _consent_reject_form(response.text, str(response.url))
+            form_url = _consent_form_url(response.text, str(response.url))
+            if parsed is None and form_url is not None:
+                page = await self._session.get(form_url, timeout=timeout, allow_redirects=True)
+                _raise_if_cancelled(cancel_event)
+                parsed = _consent_reject_form(page.text, str(page.url))
             if parsed is None:
                 return False
             action, fields = parsed
@@ -510,6 +542,7 @@ class ChromeSweepClient:
             )
             _raise_if_cancelled(cancel_event)
             dismissed = not _is_consent_interstitial(str(save.url))
+            self._consent_dismissals += dismissed
             # Only a declined consent is kept, so the next process skips this round trip.
             if dismissed and is_reject_form(fields):
                 save_consent_cookies(self._session)
@@ -527,10 +560,11 @@ class ChromeSweepClient:
         # Another process may have recorded a block since this search began.
         if request_url and not self._proxied and (active := rate_limit_status()) is not None:
             return _CooldownClient(active)._answer(request_url)
+        sent_after = self._consent_dismissals
         response = await send()
         _raise_if_cancelled(cancel_event)
         if _is_consent_interstitial(str(response.url)) and await self._dismiss_consent(
-            response, timeout, cancel_event
+            response, timeout, cancel_event, sent_after
         ):
             _raise_if_cancelled(cancel_event)
             response = await send()

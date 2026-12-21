@@ -202,7 +202,9 @@ unknown mode fails before provider work. Flight, dates, and flex searches use
 the public results page; their production path does not send unsigned shopping
 or calendar RPC requests. `VIAJANTE_SWEEP_MODE` controls concurrency, not
 provider quotas or a request rate guarantee. The client completes Google's EU
-consent interstitial once per session when it appears.
+consent interstitial once per session when it appears. The first page Google
+serves has buttons but no form, so the client follows that page's `<noscript>`
+link to the version with forms and submits the reject form.
 
 Flight and hotel pages are 2 to 4.5 MB decoded, mostly CSS, unrelated script and
 result-card markup. `page_filter.py` drops those while the page downloads and keeps

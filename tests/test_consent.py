@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import _isolate  # noqa: F401
 import asyncio
+import html
 import json
 import os
 import tempfile
@@ -18,9 +19,13 @@ from viajante.consent import (
     save_browser_rejection,
     save_consent_cookies,
 )
-from viajante.google_flights import ChromeSweepClient
+from viajante.google_flights import ChromeSweepClient, SweepHttpResponse, _consent_form_url
+from viajante.google_hotels import GoogleHotelsSource, HotelsBlocked
+from viajante.page_filter import filter_page
 
 NOW = 1_800_000_000.0
+SCRIPT_ONLY = "https://consent.google.com/c/o?continue=https://www.google.com/travel/flights"
+FORMS = "https://consent.google.com/ml?continue=https://www.google.com/travel/flights&gl=ES"
 INTERSTITIAL = "https://consent.google.com/m?continue=https://www.google.com/travel/flights"
 RESULTS = "https://www.google.com/travel/flights?tfs=x"
 
@@ -62,6 +67,35 @@ class _ConsentSession:
         for name, value, domain in self._server_cookies:
             self.cookies.set(name, value, domain=domain)
         return _Response(url=RESULTS, text="")
+
+
+def _script_only_page(target: str) -> str:
+    """The page Google serves first since 2026-12: buttons, no form, a no-script way out."""
+    return (
+        '<html><head><noscript><meta http-equiv="refresh" '
+        f"content=\"0;URL='{html.escape(target)}'\"></noscript></head>"
+        '<body><button aria-label="Reject all">Reject all</button></body></html>'
+    )
+
+
+class _ScriptOnlySession(_ConsentSession):
+    """Every page is the interstitial until the reject form behind ``FORMS`` is posted."""
+
+    def __init__(self, target: str = FORMS) -> None:
+        super().__init__([("SOCS", "reject-value", ".google.com")])
+        self.target = target
+        self.gets: list[str] = []
+
+    async def get(self, url: str, **_: object) -> _Response:
+        self.gets.append(url)
+        # Let the whole batch send before the first one is answered.
+        for _turn in range(20):
+            await asyncio.sleep(0)
+        if url.startswith("https://consent.google.com/ml"):
+            return _Response(url=url, text=_form("true", "false"), status_code=200)
+        if self.posts:
+            return _Response(url=url, text="results", status_code=200, headers={})
+        return _Response(url=SCRIPT_ONLY, text=_script_only_page(self.target), status_code=200)
 
 
 class ConsentStateTests(unittest.TestCase):
@@ -212,6 +246,65 @@ class ConsentStateTests(unittest.TestCase):
 
         self.assertTrue(asyncio.run(client._dismiss_consent(accept_page, timeout=5)))
         self.assertFalse(self.path.exists())
+
+    def _client(self, session: _ConsentSession) -> ChromeSweepClient:
+        client = ChromeSweepClient.__new__(ChromeSweepClient)
+        client._consent_lock = asyncio.Lock()
+        client._session = session
+        client._proxied = False
+        return client
+
+    def test_script_only_page_is_declined_through_its_no_script_link(self) -> None:
+        session = _ScriptOnlySession()
+        client = self._client(session)
+        with patch("viajante.consent.time") as clock:
+            clock.time.return_value = NOW
+            out = asyncio.run(client._exchange(lambda: session.get(RESULTS), 5))
+        self.assertEqual(out.text, "results")
+        self.assertEqual(session.gets, [RESULTS, FORMS, RESULTS])
+        self.assertEqual(session.posts, ["https://consent.google.com/save"])
+        self.assertTrue(self.path.exists())
+
+    def test_a_batch_declines_the_script_only_page_once(self) -> None:
+        session = _ScriptOnlySession()
+        client = self._client(session)
+
+        async def batch() -> list:
+            return await asyncio.gather(
+                *(client._exchange(lambda: session.get(RESULTS), 5) for _ in range(8))
+            )
+
+        with patch("viajante.consent.time") as clock:
+            clock.time.return_value = NOW
+            answers = asyncio.run(batch())
+        self.assertEqual([answer.text for answer in answers], ["results"] * 8)
+        self.assertEqual(session.gets.count(FORMS), 1)
+        self.assertEqual(len(session.posts), 1)
+
+    def test_no_script_link_to_another_host_is_not_followed(self) -> None:
+        for target in ("https://example.net/ml", "http://consent.google.com/ml", "/ml:x@evil.net"):
+            session = _ScriptOnlySession(target)
+            client = self._client(session)
+            page = asyncio.run(session.get(RESULTS))
+            session.gets.clear()
+            if target.startswith("/"):
+                # A relative link stays on the consent host.
+                self.assertEqual(
+                    _consent_form_url(page.text, SCRIPT_ONLY), "https://consent.google.com" + target
+                )
+                continue
+            self.assertFalse(asyncio.run(client._dismiss_consent(page, timeout=5)))
+            self.assertEqual((session.gets, session.posts), ([], []))
+
+    def test_hotels_report_a_stuck_cookie_page_as_blocked(self) -> None:
+        page = SweepHttpResponse(200, _script_only_page(FORMS), SCRIPT_ONLY)
+        with self.assertRaisesRegex(HotelsBlocked, "cookies"):
+            GoogleHotelsSource._page(page, "https://www.google.com/travel/search")
+
+    def test_no_script_link_survives_the_page_filter(self) -> None:
+        page = filter_page(_script_only_page(FORMS).encode()).decode()
+        self.assertEqual(_consent_form_url(page, SCRIPT_ONLY), FORMS)
+        self.assertIsNone(_consent_form_url(page, RESULTS))
 
 
 if __name__ == "__main__":

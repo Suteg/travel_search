@@ -9,6 +9,18 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-21
+
+### Fixed
+
+- The first search from an EU connection works again without Chromium. Google
+  now opens with a cookie page that has buttons and no form, and every public
+  flight and hotel search stopped there until a browser search had declined it.
+  Viajante follows that page's own link for clients without JavaScript, rejects
+  the optional cookies and continues. A batch of searches declines it once.
+- A Google Hotels search stopped at the cookie page reports `blocked` instead of
+  a layout change.
+
 ## [1.8.1] - 2026-12-21
 
 ### Added
@@ -819,7 +831,8 @@ history up to commit 6ee0fb7.
 
 First public release.
 
-[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.8.1...main
+[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.8.2...main
+[1.8.2]: https://github.com/felipebasurto/viajante/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/felipebasurto/viajante/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/felipebasurto/viajante/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/felipebasurto/viajante/compare/v1.6.0...v1.7.0
