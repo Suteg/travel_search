@@ -1,6 +1,6 @@
 {
   "name": "viajante",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Flight and hotel search from your own machine: Google Flights, Google Hotels and Booking evidence over a local MCP server. No API keys.",
   "author": { "name": "Felipe Basurto", "url": "https://felipebasurto.com" },
   "homepage": "https://viajante.felipebasurto.com",

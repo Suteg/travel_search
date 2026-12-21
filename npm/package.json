@@ -1,6 +1,6 @@
 {
   "name": "@viajante/mcp",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "mcpName": "io.github.felipebasurto/viajante",
   "description": "npx front door for viajante (Python flight and hotel search). Runs uvx against PyPI.",
   "license": "MIT",

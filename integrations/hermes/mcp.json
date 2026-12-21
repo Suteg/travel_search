@@ -4,7 +4,7 @@
     "viajante": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@viajante/mcp@1.8.0"]
+      "args": ["-y", "@viajante/mcp@1.8.1"]
     }
   }
 }

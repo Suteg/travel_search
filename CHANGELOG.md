@@ -9,6 +9,47 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-21
+
+### Added
+
+- `hotels --sort distance` and MCP `sort="distance"` rank stays by distance from
+  a named `near` point before truncation. Unknown distances come last.
+- A round-trip offer with a complete outbound identity links to the return
+  search for that outbound. The query keeps the original search link.
+- `POSTHOG_PROJECT_TOKEN` sends MCP usage analytics to your own PostHog project.
+  Without that variable nothing is sent.
+
+### Changed
+
+- The `hotels` command reads Google Hotels by default. `--compare-cancellation`
+  and a `--min-rating` above 5 still use Booking.com, as do `trip` and the
+  Python library.
+- Google Hotels reads the public search page and checks the echoed stay,
+  occupancy, filters and currency before it accepts a price.
+
+- Round-trip date calendars read only the return pages that can change a day's
+  row, and read them for several days at once. A live four-day MAD-NRT window
+  sent 16 requests instead of 37 and returned the same fares. A window cut by a
+  deadline or a provider block now keeps the cheapest package of each day in the
+  current group, marked partial. Progress lines for those days arrive together.
+- Flight and hotel pages are reduced while they download. A 31-day one-way
+  window on real 4.5 MB pages peaks at 88 MB of memory instead of about 600 MB.
+- `viajante-mcp` answers the handshake and the tool list without loading the MCP
+  SDK. A session that calls no tool is ready in 23 ms instead of 316 ms and holds
+  20 MB instead of 77 MB. The first tool call starts the full server. The recorded
+  answers are in `mcp-catalog.json.z` in the state directory.
+- The npm launcher replaces itself with `uvx` on macOS and Linux when Node supports
+  `process.execve`, so no 40 MB Node process stays behind it.
+
+### Fixed
+
+- Booking, Google Flights and Skiplagged pages that show another stay, a blank
+  route or another city are rejected instead of being read as results.
+- Browser detail searches follow the shared pause and report a blocked or failed
+  board as such.
+- One MCP error names every invalid `routes` entry, not only the first.
+
 ## [1.8.0] - 2026-12-14
 
 ### Added
@@ -778,7 +819,8 @@ history up to commit 6ee0fb7.
 
 First public release.
 
-[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.8.0...main
+[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.8.1...main
+[1.8.1]: https://github.com/felipebasurto/viajante/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/felipebasurto/viajante/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/felipebasurto/viajante/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/felipebasurto/viajante/compare/v1.5.7...v1.6.0
