@@ -139,6 +139,9 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   the frame carries the route's price bounds (see above); `filtered_out` counts only rows
   the page returned that the local filter removed.
 - Public round trips check at most eight outbound candidates, one return page each.
+  A calendar (dates, nearby days) skips a return page only when the outbound's listed fare
+  is above every fare the day's row keeps (winner and both `stops_compare` sides). One
+  package below its listed fare turns the skipping off. Flight and flex searches read all.
   The provider's package total is the price. Never sum one-way amounts. The result
   is scope-bound.
 - `max_stops` is 0, 1, or 2. The product cannot require 3+ stops; say so or refuse.
@@ -299,6 +302,10 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - Invalid input is an `isError` result: the SDK's exact `Error executing tool <name>: `
   prefix, then `{"error": {"code": "invalid_parameter", ...}}`. A viajante-side
   decode error or an unreadable result shape is never blamed on the caller.
+- `viajante-mcp` starts in `mcp_front.py`, which replays the server's own recorded answers to
+  fixed requests (`initialize`, `ping`, the lists) and starts the server on anything else.
+  Never answer a request there that the server did not answer first for the same build and
+  client. The recording is `mcp-catalog.json.z` in the state directory.
 - The server needs `mcp>=2.3.0` (MCP SDK 2.x, `MCPServer`). Loopback HTTP passes
   `transport_security` to `run()` explicitly. It has no auth, binds loopback by default, is never hosted, and has no
   `remotes` in `server.json`.

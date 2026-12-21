@@ -55,6 +55,7 @@ from viajante.models import (
 )
 from viajante.models_common import DEFAULT_TOP, empty_reason_for_rows
 from viajante.parsers import clock_minutes as _clock_minutes
+from viajante.parsers import parse_stops_count
 from viajante.quote import resolve_baggage_buffer, resolve_quote_currency
 from viajante.ratelimit import NOT_SENT
 from viajante.typical import typical_from_daily_prices, vs_typical, with_typical
@@ -1150,6 +1151,34 @@ def _row_from_day_cards(
     )
 
 
+def _outbound_can_change_row(
+    query: FlightQuery | RoundTrip,
+    offers: Sequence[FlightOffer],
+    best: Optional[FlightOffer],
+    outbound: RawFlightCard,
+    listed: float,
+) -> bool:
+    """Whether packages costing at least ``listed`` could change any field of the day's row.
+
+    The row keeps the winner, the lowest fare and the cheapest offer per stop bucket
+    (``stops_compare``). A tie can still win on duration, so only a higher fare is ruled out.
+    A connecting outbound cannot make a nonstop package.
+    """
+    if best is None or listed <= best.price + (best.baggage_buffer or 0):
+        return True
+    compared = compare_nonstop_vs_one_stop(offers)
+    stops = parse_stops_count(outbound.legs[0].stops)
+    nonstop = compared.nonstop if compared is not None else None
+    if stops in (None, 0) and (nonstop is None or listed <= nonstop.price):
+        return True
+    one_stop = compared.one_stop if compared is not None else None
+    return (
+        query.max_stops > 0
+        and stops in (None, 0, 1)
+        and (one_stop is None or listed <= one_stop.price)
+    )
+
+
 def _row_from_day_error(
     cursor: date,
     exc: BaseException,
@@ -1294,9 +1323,19 @@ def _sweep_queries(
             if not isinstance(result, SearchDeadline):
                 note(index + 1, day)
 
+        def can_change(
+            index: int, packages: Sequence[RawFlightCard], outbound: RawFlightCard, listed: float
+        ) -> bool:
+            query = day_queries[index][1]
+            offers = offers_from_cards(packages, query, filters, baggage_buffer=baggage_buffer)
+            best = _cheapest_by_fare(offers) if by_fare else _cheapest_by_ranked(offers)
+            return _outbound_can_change_row(query, offers, best, outbound, listed)
+
         try:
             checkpoint()
-            window([query for _day, query in day_queries], on_day)
+            trips = [query for _day, query in day_queries]
+            # A flex search also shops the chosen day, so it needs every candidate.
+            window(trips, on_day, can_change if cards_by_day is None else None)
         except Exception as exc:
             rows.extend(row_for(day, query, exc) for day, query in day_queries[len(rows) :])
         return tuple(rows)

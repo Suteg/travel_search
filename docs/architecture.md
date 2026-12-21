@@ -46,7 +46,7 @@ One library, three ways in:
 
 | Surface | Entry | Notes |
 | --- | --- | --- |
-| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 24 tools. |
+| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_front.py` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 24 tools. |
 | CLI | `viajante <cmd>` → `cli.py` | Same searches, human tables, `--save` JSON. |
 | Library | names in `viajante.__all__`, including `get_flights` | `search_hotels` defaults to Booking. `search_hotel_rooms` and `search_split_tickets` are not package-level imports. |
 
@@ -204,10 +204,20 @@ or calendar RPC requests. `VIAJANTE_SWEEP_MODE` controls concurrency, not
 provider quotas or a request rate guarantee. The client completes Google's EU
 consent interstitial once per session when it appears.
 
+Flight and hotel pages are 2 to 4.5 MB decoded, mostly CSS, unrelated script and
+result-card markup. `page_filter.py` drops those while the page downloads and keeps
+any element holding text a check reads. A page kept after a markup failure is the
+filtered one.
+
 One-way page rows are checked against the requested route, date, and stop limit.
 For packaged round trips, the first page supplies outbound candidates. Viajante
 tries at most eight outbound choices, sorted by their displayed amount, and
-opens a return page for each. The return URL encodes the outbound's owned
+opens a return page for each. A date calendar keeps one row per day, so it reads
+each day's cheapest nonstop and connecting outbounds first, for several days at
+once, and then only the return pages whose listed fare could still change the row.
+Google lists an outbound at its cheapest package total. Every page read checks
+that, and one package below its listed fare turns the skipping off.
+The return URL encodes the outbound's owned
 physical segments, including carrier and bare flight number. Before accepting
 return rows, Viajante checks that the page echoes the selected route and clock.
 The accepted price is the provider's returned package total; Viajante never

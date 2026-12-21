@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import collections.abc as abc
+import gc
 import inspect
 import ipaddress
 import json
@@ -958,6 +959,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             "Install with: uv sync --extra mcp. "
             "Or, with no checkout: uvx --from 'viajante[mcp]' viajante-mcp"
         ) from exc
+    # The catalogue and the SDK live as long as the process. Later collections skip them.
+    gc.freeze()
+    gc.enable()
     server.run(transport=parsed.transport, **_run_options(http=http, host=host, port=port))
 
 

@@ -2,7 +2,8 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const { basename } = require("node:path");
+const { accessSync, constants, statSync } = require("node:fs");
+const { basename, delimiter, join } = require("node:path");
 const { version } = require("../package.json");
 
 // Unix npm bins are symlinks, so argv[1] is the bin name. Windows cmd shims
@@ -11,9 +12,28 @@ const name = process.env.VIAJANTE_BIN || basename(process.argv[1] || "").replace
 const mcp = name !== "viajante";
 const spec = mcp ? `viajante[mcp,browser]==${version}` : `viajante==${version}`;
 const bin = mcp ? "viajante-mcp" : "viajante";
-const child = spawn("uvx", ["--from", spec, bin, ...process.argv.slice(2)], {
-  stdio: "inherit",
-});
+const args = ["--from", spec, bin, ...process.argv.slice(2)];
+
+function onPath(command) {
+  for (const dir of (process.env.PATH || "").split(delimiter)) {
+    if (!dir) continue;
+    const file = join(dir, command);
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return file;
+    } catch {}
+  }
+  return null;
+}
+
+// An MCP session lasts for hours. Where Node can replace itself with uvx, it does not stay
+// behind holding 40 MB to forward an exit code. A failed execve aborts, so look first.
+const uvx =
+  process.platform !== "win32" && typeof process.execve === "function" ? onPath("uvx") : null;
+if (uvx) {
+  process.execve(uvx, [uvx, ...args], process.env);
+}
+const child = spawn("uvx", args, { stdio: "inherit" });
 child.on("error", (err) => {
   if (err && err.code === "ENOENT") {
     console.error(

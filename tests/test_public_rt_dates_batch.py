@@ -328,7 +328,7 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
         if path.exists():
             path.unlink()
 
-    def test_31_day_round_trip_is_35_waves_and_matches_serial(self) -> None:
+    def test_31_day_round_trip_fills_waves_across_days_and_matches_serial(self) -> None:
         pages = _Pages(31, 8)
         serial = _SerialClient(pages)
         batch = _BatchClient(pages)
@@ -349,13 +349,17 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
         self.assertEqual(len(batch.urls), 31 + 31 * 8)
         expected_batches: list[list[str]] = []
         for start in range(0, 31, CONCURRENCY):
+            chunk = range(start, min(start + CONCURRENCY, 31))
             expected_batches.append(pages.outbound_urls[start : start + CONCURRENCY])
-            for day in range(start, min(start + CONCURRENCY, 31)):
-                expected_batches.append(pages.return_urls[day * 8 : (day + 1) * 8])
+            # Listed fares here sit far below the packages, so every candidate is read:
+            # each day's cheapest outbound first, then the rest of the chunk together.
+            expected_batches.append([pages.return_urls[day * 8] for day in chunk])
+            expected_batches.append(
+                [url for day in chunk for url in pages.return_urls[day * 8 + 1 : day * 8 + 8]]
+            )
         self.assertEqual(batch.batches, expected_batches)
         self.assertEqual(batch.batches[0], pages.outbound_urls[:CONCURRENCY])
-        self.assertEqual(len(batch.batches), 4 + 31)
-        self.assertEqual(batch.waves, 35)
+        self.assertEqual(batch.waves, 36)
         self.assertLessEqual(max(batch.wave_sizes), CONCURRENCY)
         self.assertEqual(batch.timestamps, sorted(batch.timestamps))
         self.assertEqual(batch.timestamps[0], batch.timestamps[CONCURRENCY - 1])
@@ -365,10 +369,8 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
         self.assertEqual(len(progress_at), 31)
         for index, (line, sent) in enumerate(progress_at):
             day = START + timedelta(days=index)
-            chunk, pos = divmod(index, CONCURRENCY)
-            chunk_days = min(CONCURRENCY, 31 - chunk * CONCURRENCY)
-            # Each finished chunk is that many outbound pages plus 8 returns a day.
-            expected = chunk * CONCURRENCY * 9 + chunk_days + (pos + 1) * 8
+            # A chunk's days finish together: one outbound page plus 8 returns a day.
+            expected = min(31, (index // CONCURRENCY + 1) * CONCURRENCY) * 9
             self.assertEqual(line, f"[{index + 1}/31] HAN -> SIN {day.isoformat()}")
             self.assertEqual(sent, expected)
 
@@ -380,7 +382,7 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
         batch_report, _batch_sleeps = _search(batch, pages)
 
         self.assertEqual(_view(serial_report), _view(batch_report))
-        self.assertEqual(batch.batches[1], pages.return_urls)
+        self.assertEqual(batch.batches[1:], [pages.return_urls[:1], pages.return_urls[1:]])
         self.assertEqual(len(pages.return_urls), 8)
         self.assertEqual(len(pages.dropped_return_urls), 2)
         self.assertTrue(set(pages.dropped_return_urls).isdisjoint(batch.urls))
@@ -418,15 +420,17 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
         client = _RateLimitClient(pages, concurrency=2, trigger_at=2)
         report, _sleeps = _search(client, pages)
 
-        self.assertEqual(len(client.batches), 3)
-        self.assertEqual(client.return_sent, pages.return_urls[:4])
-        self.assertEqual(report.days[0].status, "ok")
-        self.assertEqual(report.days[0].price, 500)
-        self.assertEqual(
-            [row.error.code.value for row in report.days[1:]],
-            ["blocked", "blocked", "blocked"],
-        )
-        self.assertTrue(report.days[1].error.rate_limited)
+        # The first return wave asks for each day's cheapest outbound. The 429 is in it,
+        # so the second wave is never sent and every answered day says it is partial.
+        self.assertEqual(len(client.batches), 2)
+        self.assertEqual(client.return_sent, pages.return_urls[::2])
+        self.assertEqual([row.status for row in report.days], ["ok", "ok", "error", "ok"])
+        self.assertEqual([row.price for row in report.days], [500, 501, None, 503])
+        for index in (0, 1, 3):
+            self.assertTrue(report.days[index].page_errors[0].rate_limited)
+        self.assertEqual(report.days[2].error.code.value, "blocked")
+        self.assertTrue(report.days[2].error.rate_limited)
+        self.assertFalse(report.coverage.complete)
         state = rate_limit_status()
         self.assertIsNotNone(state)
         assert state is not None
@@ -440,16 +444,16 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
             shared.assert_not_called()
 
     def test_cancel_during_the_return_batch_sends_no_further_pages(self) -> None:
-        pages = _Pages(3, 1)
+        pages = _Pages(3, 2)
         cancel = threading.Event()
         client = _CancelClient(pages, cancel)
         with self.assertRaises(SearchCancelled):
             _search(client, pages, cancel=cancel)
-        self.assertEqual(client.sent, pages.outbound_urls + pages.return_urls[:1])
+        self.assertEqual(client.sent, pages.outbound_urls + pages.return_urls[::2])
         self.assertLess(len(client.sent), len(pages.outbound_urls) + len(pages.return_urls))
 
-    def test_deadline_keeps_finished_days_and_marks_the_rest(self) -> None:
-        pages = _Pages(3, 1)
+    def test_deadline_keeps_the_cheapest_packages_and_marks_the_rest(self) -> None:
+        pages = _Pages(10, 2)
         client = _DeadlineClient(pages)
         lines: list[str] = []
 
@@ -459,17 +463,18 @@ class PublicRoundTripDateBatchTests(unittest.TestCase):
 
         report, _sleeps = _search(client, pages, deadline_seconds=30, progress=progress)
         self.assertEqual(client.calls, 2)
-        self.assertEqual(client.sent, pages.outbound_urls + pages.return_urls[:1])
-        self.assertEqual(report.days[0].status, "ok")
-        self.assertEqual(report.days[0].price, 500)
-        self.assertTrue(report.days[0].scope_bound)
+        self.assertEqual(client.sent, pages.outbound_urls[:8] + pages.return_urls[:16:2])
+        for index, row in enumerate(report.days[:8]):
+            self.assertEqual((row.status, row.price), ("ok", 500 + index))
+            self.assertTrue(row.scope_bound)
+            self.assertEqual([error.code.value for error in row.page_errors], ["deadline"])
         self.assertEqual(
-            [row.error.code.value for row in report.days[1:]],
+            [row.error.code.value for row in report.days[8:]],
             ["deadline", "deadline"],
         )
         self.assertEqual(report.coverage.stopping_reason, "deadline")
         self.assertFalse(report.coverage.complete)
-        self.assertEqual(lines, [f"[1/3] HAN -> SIN {START.isoformat()}"])
+        self.assertEqual(len(lines), 8)
 
     def test_transport_error_on_outbound_and_return_is_retried_once(self) -> None:
         pages = _Pages(10, 2)

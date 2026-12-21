@@ -35,6 +35,7 @@ from viajante.models import (
     FETCH_LANGUAGE,
     Trip,
 )
+from viajante.page_filter import PageFilter
 from viajante.ratelimit import (  # noqa: F401 - re-exported for callers and tests
     NOT_SENT,
     PAUSE_MESSAGE,
@@ -51,6 +52,7 @@ from viajante.tfs import encode_tfs
 
 SEARCH_URL = "https://www.google.com/travel/flights"
 LINK_URL = SEARCH_URL + "/search"
+HOTELS_PAGE_URL = "https://www.google.com/travel/search"
 
 SCRAPE_LANGUAGE = FETCH_LANGUAGE
 # Owned `tfu` blob that selects result tabs; not produced by encode_tfs.
@@ -582,11 +584,19 @@ class ChromeSweepClient:
         cancel_event: Optional[threading.Event] = None,
     ) -> SweepHttpResponse:
         return await self._exchange(
-            lambda: self._session.get(url, timeout=timeout, allow_redirects=True),
-            timeout,
-            cancel_event,
-            request_url=url,
+            lambda: self._get_page(url, timeout), timeout, cancel_event, request_url=url
         )
+
+    async def _get_page(self, url: str, timeout: float) -> Any:
+        if not url.startswith((SEARCH_URL + "?", HOTELS_PAGE_URL + "?")):
+            return await self._session.get(url, timeout=timeout, allow_redirects=True)
+        # Reduce the page while it streams: 8 whole pages in flight are 36 MB of bytes.
+        page = PageFilter()
+        response = await self._session.get(
+            url, timeout=timeout, allow_redirects=True, content_callback=page.feed
+        )
+        response.content = page.result()
+        return response
 
     async def _apost(
         self,

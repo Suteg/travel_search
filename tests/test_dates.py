@@ -212,7 +212,7 @@ class DateSearchTests(unittest.TestCase):
         card = _card(price="€410")
 
         class Transport:
-            def fetch_round_trip_window(self, trips, on_day):
+            def fetch_round_trip_window(self, trips, on_day, can_change=None):
                 on_day(0, (card,))
                 raise RuntimeError("batch broke")
 
@@ -241,7 +241,7 @@ class DateSearchTests(unittest.TestCase):
 
     def test_a_cancelled_round_trip_window_is_not_stored_as_day_errors(self) -> None:
         class Transport:
-            def fetch_round_trip_window(self, trips, on_day):
+            def fetch_round_trip_window(self, trips, on_day, can_change=None):
                 on_day(0, (_card(price="€410"),))
                 raise SearchCancelled()
 
@@ -286,7 +286,7 @@ class DateSearchTests(unittest.TestCase):
         card = _card(price="€410")
 
         class Transport:
-            def fetch_round_trip_window(self, trips, on_day):
+            def fetch_round_trip_window(self, trips, on_day, can_change=None):
                 events.append(("batch", len(trips)))
                 for index, trip in enumerate(trips):
                     events.append(("complete", trip.departure_date))

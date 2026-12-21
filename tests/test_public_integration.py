@@ -589,7 +589,7 @@ class DatesDeadlineCancelTests(unittest.TestCase):
         progress_lines: list[str] = []
 
         class Transport:
-            def fetch_round_trip_window(self, trips, on_day):
+            def fetch_round_trip_window(self, trips, on_day, can_change=None):
                 for index, trip in enumerate(trips):
                     if index == 2:
                         raise SearchDeadline()

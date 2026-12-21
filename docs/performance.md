@@ -25,6 +25,44 @@ clear the corresponding indexes before each sample. Process CPU time uses
 `tracemalloc`. Native allocations, process RSS and provider latency are
 outside these measurements. Ratios use unrounded times.
 
+## Real pages and idle sessions
+
+The fixtures in the script are 3 KB pages. Google's are 2 to 4.5 MB, so three costs did
+not show in the tables below. These numbers compare `aff51e0` with the filtered pages,
+bounded calendars and stdio front, on an Apple M4 with Python 3.13.7. Captured pages were
+replayed from a loopback server to both versions as separate processes, and both wrote
+the same report, byte for byte apart from timestamps. The pages are not in the repository.
+
+| Replay of real pages | Before | After |
+| --- | ---: | ---: |
+| 8-day round-trip calendar, requests | 72 | 32 |
+| 8-day round-trip calendar, decoded MB | 142.7 | 63.9 |
+| 8-day round-trip calendar, CPU ms | 602 | 218 |
+| 8-day round-trip calendar, peak RSS MB | 208 | 76 |
+| 8-day round-trip calendar, 900 ms per response, s | 8.9 | 3.8 |
+| 31-day one-way calendar, CPU ms | 978 | 727 |
+| 31-day one-way calendar, peak RSS MB | 598 | 88 |
+| One search, peak RSS MB | 104 | 57 |
+
+One live run of each version, 20 seconds apart, on MAD-NRT over four days with 12 nights
+returned the same fares, carriers and stops. It took 16 requests, 4.03 MB on the wire and
+3.6 s, against 37, 9.46 MB and 6.1 s. How many return pages a day needs depends on its
+fares. A route where every candidate could still hold the cheapest one-stop reads all eight.
+
+| MCP session that calls no tool | Before | After |
+| --- | ---: | ---: |
+| Ready after `tools/list`, ms | 316 | 23 |
+| CPU, ms | 373 | 25 |
+| RSS, MB | 77.2 | 19.6 |
+| macOS memory footprint, MB | 61.0 | 10.0 |
+
+Start to first tool result is unchanged (328 and 316 ms), because the first call starts
+the full server. A warm call costs about 15 µs more for the extra pipe.
+
+A results page takes about 256 KB on the wire and Google spends about 0.9 s preparing it.
+Its data is in the last 4%, so ending the download early saves nothing. Those two are the
+floor for one search.
+
 ## What a client waits for
 
 The stdio workload launches the real server, replacing only the public flight

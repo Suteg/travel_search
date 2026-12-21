@@ -58,7 +58,7 @@ class _GridSource:
             rows.append(() if amount == 0 else [card(price=f"${amount}")])
         return rows
 
-    def fetch_round_trip_window(self, trips, on_day):
+    def fetch_round_trip_window(self, trips, on_day, can_change=None):
         self.windows.append([(trip.departure_date, trip.return_date) for trip in trips])
         for index, trip in enumerate(trips):
             offset = (trip.departure_date - self.center).days
@@ -94,7 +94,7 @@ class _PublicSource(_GridSource):
     def fetch_many(self, trips):
         return [self.fetch(trip) for trip in trips]
 
-    def fetch_round_trip_window(self, trips, on_day):
+    def fetch_round_trip_window(self, trips, on_day, can_change=None):
         for i, trip in enumerate(trips):
             on_day(i, self.fetch(trip))
 

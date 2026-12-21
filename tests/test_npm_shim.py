@@ -70,6 +70,7 @@ class NpmShimTests(unittest.TestCase):
         script = """
 const shim = process.argv[1];
 const name = process.argv[2];
+process.execve = undefined;
 require('node:child_process').spawn = (cmd, args, opts) => {
   console.log(JSON.stringify({cmd, args, stdio: opts.stdio}));
   return {on() {}};
@@ -123,6 +124,32 @@ require(shim);
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), f"--from {spec} {binary} --version")
+
+    @unittest.skipUnless(shutil.which("node") and os.name == "posix", "needs Node on POSIX")
+    def test_the_shim_becomes_uvx_where_node_can_replace_itself(self) -> None:
+        probe = "process.exit(typeof process.execve === 'function' ? 0 : 1)"
+        if subprocess.run(["node", "-e", probe], check=False).returncode:
+            self.skipTest("this Node has no process.execve")
+        with tempfile.TemporaryDirectory() as tmp:
+            # A directory and a plain file named uvx come first: neither can be executed.
+            for name in ("a", "b", "c"):
+                (Path(tmp) / name).mkdir()
+            (Path(tmp) / "a" / "uvx").mkdir()
+            (Path(tmp) / "b" / "uvx").write_text("no", encoding="utf-8")
+            uvx = Path(tmp) / "c" / "uvx"
+            uvx.write_text('#!/bin/sh\necho "$$"\ncat\nexit 7\n', encoding="utf-8")
+            uvx.chmod(0o755)
+            folders = [str(Path(tmp) / name) for name in ("a", "b", "c")]
+            env = {**os.environ, "PATH": os.pathsep.join([*folders, os.environ["PATH"]])}
+            process = subprocess.Popen(
+                ["node", str(NPM / "bin" / "mcp.js")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                env=env,
+            )
+            out, _ = process.communicate(b"request\n", timeout=30)
+        self.assertEqual(out.decode(), f"{process.pid}\nrequest\n")
+        self.assertEqual(process.returncode, 7)
 
     @unittest.skipUnless(shutil.which("node"), "Node is not installed")
     def test_missing_uv_names_uv_and_python(self) -> None:

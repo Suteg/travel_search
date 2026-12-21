@@ -4,6 +4,7 @@
 - Public Google Flights `ds:1` page decode: `src/viajante/google_flights_page.py`
 - Public Flights page GETs and selected round-trip return pages: `src/viajante/google_flights_public.py`
 - Public Explore catalog Chromium run (the page's own catalog request, captured): `src/viajante/google_flights_explore_browser.py`; its gate and failure rules stay in `google_flights_public.py`
+- What a downloaded flight or hotel page keeps for its checks (the streaming filter): `src/viajante/page_filter.py`. A new check that reads new page text must add that text there
 - Public sweep GET concurrency: `src/viajante/sweep_config.py`
 - Shared shopping-data decode (`parse_shopping_data`; `parse_shopping_body` is for the `wrb.fr` bench corpus only; no shopping RPC is encoded or sent): `src/viajante/google_flights_rpc.py`
 - Google CSS, consent, empty vs markup, sweep HTTP client: `src/viajante/google_flights.py`; browser detail source and its CSS card parser: `src/viajante/google_flights_detail.py`
@@ -29,6 +30,7 @@
 - Flags: `src/viajante/cli.py`; printed tables and exit codes: `src/viajante/cli_report.py`
 - `viajante feedback` (a prefilled GitHub issue link; no network call): `src/viajante/feedback.py`
 - Stdio / local HTTP MCP tools: `src/viajante/mcp_server.py` (descriptions, client-type overrides), `src/viajante/mcp_handlers.py` (parameters and defaults; the client schema is derived from these signatures)
+- Stdio entry that answers the MCP handshake before the SDK loads: `src/viajante/mcp_front.py`
 - MCP Apps results view for `search_flights` and `search_hotels` (`ui://viajante/results.html`): `src/viajante/app.html`; its wiring is in `mcp_server.py`
 - MCP incremental replies and ledger-backed flight combinations: `src/viajante/incremental.py`, `src/viajante/combinations.py`
 - Public one-way query budgets: `src/viajante/adaptive.py`

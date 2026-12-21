@@ -136,6 +136,81 @@ def searches(pages):
     return routes[0]
 
 
+def real_size_page():
+    """A page padded to the 4.5 MB a rendered one-way search returns: CSS, scripts, cards."""
+    from viajante.google_flights import SweepHttpResponse
+
+    try:
+        from viajante.page_filter import PageFilter
+    except ImportError:
+        PageFilter = None
+    trip = FlightQuery("JFK", "LHR", OUT)
+    rows = [_itinerary_row("JFK", "LHR", h, 420 + h) for h in range(8, 16)]
+    markup = '<div class="a b" jsdata="x;_;1"><span>7:25 PM</span><span>8 hr</span></div>'
+    body = (
+        "<style>" + ".a{color:red}" * 108_000 + "</style>"
+        "<script>" + "window.x=1;" * 28_000 + "</script>"
+        "<ul>" + f"<li>{markup * 180}</li>" * 170 + "</ul>" + _results_page(rows)
+    ).encode()
+    source = PublicGoogleFlightsHttpSource(currency="USD", client=object())
+    url = source._url(trip)
+
+    def read():
+        if PageFilter is None:
+            text = body.decode()
+        else:
+            page = PageFilter()
+            for start in range(0, len(body), 11_000):
+                page.feed(body[start : start + 11_000])
+            text = page.result().decode()
+        assert len(source._parse_response(SweepHttpResponse(200, text, url), url, trip)) == 8
+
+    measure("real-size page", read)
+    print("real-size page bytes:", len(body))
+
+
+def idle_session():
+    """Start the installed entry, list the tools, call nothing: most sessions end there."""
+    import subprocess
+    from importlib.util import find_spec
+
+    module = "viajante.mcp_front" if find_spec("viajante.mcp_front") else "viajante.mcp_server"
+    hello = {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "bench", "version": "1"},
+    }
+    messages = [
+        {"id": 0, "method": "initialize", "params": hello},
+        {"method": "notifications/initialized"},
+        {"id": 1, "method": "tools/list", "params": {}},
+    ]
+    env = {**os.environ, "PYTHONPATH": str(Path(evidence.__file__).resolve().parents[1])}
+    samples = []
+    for _ in range(6):
+        start = time.perf_counter()
+        server = subprocess.Popen(
+            [sys.executable, "-m", module],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env=env,
+        )
+        for message in messages:
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            server.stdin.flush()
+            if "id" in message:
+                assert "result" in json.loads(server.stdout.readline())
+        ready = (time.perf_counter() - start) * 1000
+        rss = subprocess.run(
+            ["ps", "-o", "rss=", "-p", str(server.pid)], capture_output=True, text=True, check=True
+        )
+        samples.append((ready, int(rss.stdout) / 1024))
+        server.communicate()
+    # The first start records the answers.
+    ready, rss = (statistics.median(column) for column in zip(*samples[1:], strict=True))
+    print(f"idle MCP session ({module}): ready ms {ready:.1f}, RSS MB {rss:.1f}")
+
+
 def history_io():
     entries = [
         history.flight_observations(_flight_report(420 + i % 10, at=T0 + timedelta(hours=i)), {})[0]
@@ -339,8 +414,11 @@ def main():
         measure("MCP verify", lambda: call("verify_answer", {"answer": "JFK LHR USD 428"}))
         if "incremental" in inspect.signature(mcp_handlers.search_flights_tool).parameters:
             planning(pages, call)
+    real_size_page()
     history_io()
     asyncio.run(stdio(route))
+    if os.name == "posix":
+        idle_session()
 
 
 if __name__ == "__main__":

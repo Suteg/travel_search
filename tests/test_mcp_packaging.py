@@ -33,7 +33,7 @@ class DesktopExtensionTests(unittest.TestCase):
         self.assertEqual(server["mcp_config"]["command"], "uv")
         self.assertIn(server["entry_point"], server["mcp_config"]["args"])
         entry = (ROOT / "mcpb" / server["entry_point"]).read_text(encoding="utf-8")
-        self.assertIn("from viajante.mcp_server import main", entry)
+        self.assertIn("from viajante.mcp_front import main", entry)
 
     def test_it_installs_the_same_extras_as_the_npx_shim(self) -> None:
         shim = (ROOT / "npm/bin/cli.js").read_text(encoding="utf-8")
@@ -82,7 +82,7 @@ class ContainerImageTests(unittest.TestCase):
         dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         scripts = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertRegex(dockerfile, r'ENTRYPOINT \["viajante-mcp"\]')
-        self.assertRegex(scripts, r'(?m)^viajante-mcp = "viajante\.mcp_server:main"$')
+        self.assertRegex(scripts, r'(?m)^viajante-mcp = "viajante\.mcp_front:main"$')
         for line in re.findall(r"^COPY (.+) \./?$", dockerfile, re.M):
             for name in line.split():
                 if name != "src":

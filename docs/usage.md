@@ -111,6 +111,8 @@ For `--trip rt`, the page's displayed outbound amounts are selection references,
 not standalone fares. Viajante checks at most eight outbound candidates on
 selected return pages; only the provider's returned package total is reported.
 The report is scope-bound because additional outbound choices were not checked.
+Date calendars skip a return page when its listed fare is already above what the
+day's row keeps.
 
 Named `--max-stops 0` with a named positive `--min-layover` (or a `--via` that needs a layover) keeps both
 constraints and prints one note that they cannot both be met; neither is dropped and no one-stop is invented.
@@ -991,7 +993,7 @@ those signatures into the client schema.
   value. Per-day date sweeps emit `[i/n]` after that day finishes, and a
   deadline-cut day emits nothing. A round-trip window reads groups of at most the
   sweep concurrency (that group's outbound boards, then those days' return pages)
-  and still emits `[i/n]` only for a finished day; other searches
+  and emits `[i/n]` for its days together once the group finishes; other searches
   emit it as the query starts. At most about one
   notification per 250 ms; the newest held line is flushed when the search
   finishes, and progress never passes the total. A notification that cannot be

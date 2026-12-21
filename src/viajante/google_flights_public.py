@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import date
-from typing import Any, Callable, Optional, Sequence, cast
+from typing import Any, Callable, Mapping, Optional, Sequence, cast
 from urllib.parse import urlencode, urlsplit
 
 from viajante.airports import same_city_iata
@@ -66,7 +66,7 @@ from viajante.models import (
     Trip,
 )
 from viajante.orchestration import classify_failure as classify_provider_failure
-from viajante.parsers import parse_price
+from viajante.parsers import parse_price, parse_stops_count
 from viajante.ratelimit import (
     PAUSE_MESSAGE,
     note_rate_limited,
@@ -85,6 +85,44 @@ MAX_PUBLIC_OUTBOUNDS = 8
 def _ranked_outbounds(cards: Sequence[RawFlightCard]) -> tuple[RawFlightCard, ...]:
     ranked = sorted(cards, key=lambda card: parse_price(card.price) or float("inf"))
     return tuple(ranked[:MAX_PUBLIC_OUTBOUNDS])
+
+
+# (day index, packages read so far, unread outbound, its listed fare) -> read its return page?
+CanChange = Callable[[int, Sequence[RawFlightCard], RawFlightCard, float], bool]
+
+
+def _listed_fare(card: RawFlightCard) -> float:
+    """The outbound card's fare as a lower bound. An unpriced card bounds nothing."""
+    return parse_price(card.price) or 0.0
+
+
+class _DayReturns:
+    """One calendar day's outbound candidates and the return pages read for them."""
+
+    def __init__(self, outbounds: tuple[RawFlightCard, ...]) -> None:
+        self.outbounds = outbounds
+        self.slots: list[Any] = [None] * len(outbounds)
+        self.sent = False
+
+    def first_wave(self) -> list[int]:
+        """The cheapest nonstop and the cheapest connecting outbounds, with fare ties."""
+        cheapest: dict[bool, float] = {}
+        wanted = []
+        for slot, card in enumerate(self.outbounds):
+            nonstop = parse_stops_count(card.legs[0].stops) == 0
+            listed = _listed_fare(card)
+            if listed <= cheapest.setdefault(nonstop, listed):
+                wanted.append(slot)
+        return wanted
+
+    def packages(self, trip: RoundTrip) -> list[RawFlightCard]:
+        return [
+            _package_card(outbound, returned)
+            for outbound, cards in zip(self.outbounds, self.slots, strict=True)
+            if isinstance(cards, tuple)
+            for returned in cards
+            if matches_leg(returned, trip.legs[1])
+        ]
 
 
 def _cached_return_reader(
@@ -478,6 +516,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         super().__init__(**kwargs)
         self.partial_error: BaseException | None = None
         self.scope_bound = False
+        self._listed_fares_hold = True
         self._query_meta: dict[Trip, tuple[BaseException | None, bool]] = {}
         self._price_insights: dict[Trip, tuple[PriceInsight | None, str | None]] = {}
         self._card_pages: dict[int, dict[str, tuple[int, int]]] = {}
@@ -1000,8 +1039,14 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                     results[index] = exc
         return results
 
-    def fetch_round_trip_window(self, trips: Sequence[RoundTrip], on_day) -> None:
+    def fetch_round_trip_window(
+        self, trips: Sequence[RoundTrip], on_day, can_change: CanChange | None = None
+    ) -> None:
         """Bounded round-trip date window. ``on_day`` runs once a day has a result.
+
+        ``can_change(index, packages, outbound, listed)`` says whether an outbound whose
+        packages cost at least ``listed`` could still change what the caller keeps for that
+        day. When given, only those return pages are read.
 
         A deadline raised before a day starts leaves that day and the rest to the caller.
         """
@@ -1009,7 +1054,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         if client is None:
             self._serial_round_trip_window(trips, on_day)
             return
-        self._fill_round_trip_batch(client, trips, [None] * len(trips), on_day)
+        self._fill_round_trip_batch(client, trips, [None] * len(trips), on_day, can_change)
 
     def _serial_round_trip_window(self, trips: Sequence[RoundTrip], on_day) -> None:
         for index, trip in enumerate(trips):
@@ -1022,7 +1067,14 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 result = exc
             on_day(index, result)
 
-    def _fill_round_trip_batch(self, client, trips: Sequence[RoundTrip], results: list, on_day):
+    def _fill_round_trip_batch(
+        self,
+        client,
+        trips: Sequence[RoundTrip],
+        results: list,
+        on_day,
+        can_change: CanChange | None = None,
+    ):
         # ponytail: chunks of sweep-concurrency days — one outbound get_many, then
         # one get_many per day for that day's returns (at most 8). A 31-day window
         # at 8 streams is ceil(31/8) + 31 = 35 waves. A short day does not share a
@@ -1111,6 +1163,12 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                     if on_day is not None:
                         on_day(index, results[index])
                 continue
+            if can_change is not None:
+                halt, client = self._read_needed_returns(client, trips, boards, results, can_change)
+                for index in chunk:
+                    if on_day is not None:
+                        on_day(index, results[index])
+                continue
             for index in chunk:
                 if results[index] is not None:
                     if on_day is not None:
@@ -1138,6 +1196,94 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                     on_day(index, results[index])
                 if day_halt is not None:
                     halt = day_halt
+
+    def _read_needed_returns(
+        self,
+        client,
+        trips: Sequence[RoundTrip],
+        boards: Mapping[int, tuple[RawFlightCard, ...]],
+        results: list,
+        can_change: CanChange,
+    ):
+        """Read return pages for several days together, cheapest listed fare first.
+
+        Google lists each outbound at its cheapest package total, so an outbound listed above
+        what a day already owns cannot lower it. The first wave reads each day's cheapest
+        outbounds; the second reads whatever ``can_change`` still wants. Every page read
+        checks the listed fare. One package below it turns the skipping off for this source.
+        """
+        days = {index: _DayReturns(_ranked_outbounds(board)) for index, board in boards.items()}
+        halt: GoogleFlightsBlocked | None = None
+        stop: Exception | None = None
+        for first_wave in (True, False):
+            jobs: list[tuple[int, int, str]] = []
+            for index, day in days.items():
+                if first_wave:
+                    wanted = day.first_wave()
+                else:
+                    packages = day.packages(trips[index])
+                    wanted = [
+                        slot
+                        for slot, card in enumerate(day.outbounds)
+                        if day.slots[slot] is None
+                        and (
+                            not self._listed_fares_hold
+                            or can_change(index, packages, card, _listed_fare(card))
+                        )
+                    ]
+                for slot in wanted:
+                    try:
+                        url = self._url(trips[index], day.outbounds[slot].legs[0])
+                    except Exception as exc:
+                        day.slots[slot] = exc
+                    else:
+                        jobs.append((index, slot, url))
+            if not jobs:
+                continue
+            if halt is None and stop is None:
+                try:
+                    responses, client = self._get_pages(client, [url for *_, url in jobs])
+                except Exception as exc:
+                    # Pages already read stand. The rest carry the failure.
+                    stop = exc
+            if halt is not None or stop is not None:
+                for index, slot, _url in jobs:
+                    days[index].slots[slot] = (
+                        self._not_sent_block(halt) if halt is not None else stop
+                    )
+                continue
+            for (index, slot, url), response in zip(jobs, responses, strict=True):
+                day = days[index]
+                leg = day.outbounds[slot].legs[0]
+                day.sent = day.sent or response.request_sent
+                try:
+                    cards = self._parse_response(response, url, trips[index], selected=leg)
+                except Exception as exc:
+                    day.slots[slot] = exc
+                    if (
+                        isinstance(exc, GoogleFlightsBlocked)
+                        and exc.status in {None, 403, 429}
+                        and (halt is None or (halt.status != 429 and exc.status == 429))
+                    ):
+                        halt = exc
+                    continue
+                day.slots[slot] = cards
+                fares = [fare for card in cards if (fare := parse_price(card.price))]
+                if fares and min(fares) < _listed_fare(day.outbounds[slot]):
+                    self._listed_fares_hold = False
+        for index, day in days.items():
+            if halt is not None and not day.sent:
+                results[index] = self._stopped_after_outbound(halt)
+                continue
+            read = [() if outcome is None else outcome for outcome in day.slots]
+            try:
+                results[index] = self._round_trip_packages(
+                    trips[index], boards[index], _cached_return_reader(read)
+                )
+            except Exception as exc:
+                limited = halt is not None and halt.status == 429
+                results[index] = halt if limited and isinstance(exc, GoogleFlightsBlocked) else exc
+        return halt, client
 
     def _return_slots(self, client, trip: RoundTrip, matched: Sequence[RawFlightCard]):
         slots: list = []
