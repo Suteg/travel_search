@@ -46,7 +46,7 @@ One library, three ways in:
 
 | Surface | Entry | Notes |
 | --- | --- | --- |
-| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_front.py` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 24 tools. |
+| MCP (stdio; opt-in local Streamable HTTP) | `viajante-mcp` → `mcp_front.py` → `mcp_server.py` → `mcp_handlers.py` | The main surface. 26 tools. |
 | CLI | `viajante <cmd>` → `cli.py` | Same searches, human tables, `--save` JSON. |
 | Library | names in `viajante.__all__`, including `get_flights` | `search_hotels` defaults to Booking. `search_hotel_rooms` and `search_split_tickets` are not package-level imports. |
 
@@ -57,6 +57,8 @@ One library, three ways in:
 | `search_dates` | `dates` | Cheapest fare per day across a window (≤31 days). |
 | `search_flex` | `flex` | Cheapest day in ±N around a date, then one shop. |
 | `search_explore` | `explore` | Public Explore page catalog via the page's own browser-issued request; default occupancy/cabin only, refuses non-default before networking. |
+| `search_deals` | `deals` | Explore and RSS candidates from the home airports, each searched live, filtered and deduplicated (`deals.py`). |
+| `manage_profile` | `profile` | Local home airports and deal filters. Only `search_deals` reads them. |
 | `get_runtime_info` | `--version` | Executing package/Python and hotel schema versions, offline. |
 | `search_hotels` | `hotels` | Total-stay hotel prices (Google HTTP, Booking browser, or opt-in Skiplagged). |
 | `search_hotel_rooms` | `hotel-rooms` | Skiplagged room rates for one named finalist, in USD. |
@@ -130,7 +132,7 @@ domain logic as full inputs. Validation echoes the short selector. References
 cannot override any fields or load data from historical watch snapshots.
 
 `mcp_server.py` sets `openWorldHint` on tools that can contact a provider.
-Only `watch_price` can write. Its no-argument listing and the default
+`watch_price`, `search_deals` and `manage_profile` can write. The no-argument `watch_price` listing and the default
 `get_hotel_details` read run locally during other searches.
 `mcp_errors.py` turns a handler `ValueError` into the
 JSON error body (`invalid_parameter` with an inferred `field`, or

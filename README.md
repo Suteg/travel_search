@@ -79,6 +79,8 @@ Then ask in plain language:
 > Find a seven-night round trip from BOS to LHR, departing any day in
 > November 2026. Compare the dates.
 
+> I live near JFK. Find low long-haul fares from there and check they are still live.
+
 > Hotels in Tokyo, November 12 to 16, two adults, free cancellation, in JPY.
 
 Every tool result (except `lookup_airports`) carries one envelope: `status`,
@@ -88,7 +90,7 @@ only takes a URL can use `viajante-mcp --transport streamable-http`; it has no
 auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#mcp-client-compatibility)).
 
 <details>
-<summary>All 24 MCP tools</summary>
+<summary>All 26 MCP tools</summary>
 
 | Tool | What it does |
 | --- | --- |
@@ -96,6 +98,7 @@ auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajant
 | `search_dates` | Cheapest fare per departure date in a window |
 | `search_flex` | Dates around a target, then flights for the cheapest day |
 | `search_explore` | Destinations from an origin, with a priced shortlist |
+| `search_deals` | Low fares from your home airports, each checked live |
 | `search_hotels` | Stays with total-stay prices and cancellation terms |
 | `search_hotel_rooms` | Skiplagged room rates for one named hotel |
 | `get_hotel_details` | A hotel offer from this session, plus an optional room quote |
@@ -114,6 +117,7 @@ auth, so keep it on loopback ([details](https://github.com/felipebasurto/viajant
 | `price_history` | Prices this machine recorded for a query (opt-in) |
 | `watch_price` | Re-run a saved search and report the change |
 | `get_travel_memory` | Read saved historical watch quotes locally |
+| `manage_profile` | Your home airports and default deal filters, stored locally |
 | `get_runtime_info` | Installed version, offline |
 | `get_guide` | Task index, tool-specific call templates or full operational guide |
 
@@ -129,6 +133,7 @@ Run `viajante <command> --help` for options. Add `--save FILE` to write a JSON r
 | `dates` | Cheapest departure day across a window of up to 31 days |
 | `flex` | A few days either side of a target date |
 | `explore` | Destinations from an origin airport |
+| `profile`, `deals` | Save your home airports, then find fares from them, checked live ([guide](https://github.com/felipebasurto/viajante/blob/main/docs/usage.md#deals-from-home)) |
 | `hotels`, `hotel-rooms` | Google Hotels, Booking.com, or Skiplagged |
 | `trip` | Flights and a hotel stay in one request |
 | `recheck-offer` | Re-check a saved offer against a fresh search |
@@ -139,6 +144,8 @@ Run `viajante <command> --help` for options. Add `--save FILE` to write a JSON r
 
 ```bash
 viajante dates BOS-LHR --from 2026-11-01 --to 2026-11-30 --nights 7
+viajante profile --home JFK --currency USD --min-distance-km 3000
+viajante deals --since-last
 ```
 
 ## Python

@@ -42,6 +42,8 @@ Fuzzy timing (for example, “late October / early November”) is not an ISO wi
 | Daily prices across a date range (max 31 days) | `search_dates` (`route`, `start`, `end`) | `viajante dates` |
 | ±N around one date, then one shop | `search_flex` (`route`, `around`, `flex`) | `viajante flex` |
 | Dest triage from a named origin | `search_explore` (`origin`, `start` or `month`) | `viajante explore` (`--from` or `--month`; `--max-stops` 0 or 1) |
+| Low fares from home, checked live | `search_deals` (`origins` or the saved profile; `since_last` for new ones only) | `viajante deals` |
+| Home airports and deal filters (local, writes) | `manage_profile` (`home_airports`, `currency`, …) | `viajante profile` |
 | Stay only | `search_hotels` (`location`, `check_in`, `check_out`, `currency`; default source google) | `viajante hotels` (CLI default source Booking) |
 | A property returned by a search (optional fresh room quote) | `get_hotel_details` (`selection_id`, optional `room_rates`) | — |
 | Direct room rates (Skiplagged, USD) | `search_hotel_rooms` (`check_in`, `check_out`, then `hotel_id` or `hotel_name` + `city`) | `viajante hotel-rooms` |

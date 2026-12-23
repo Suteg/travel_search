@@ -12,6 +12,7 @@ Release history is in the [changelog](../CHANGELOG.md).
 - [Flights](#flights)
 - [Dates and flexible travel](#dates-and-flexible-travel)
 - [Explore destinations](#explore-destinations)
+- [Deals from home](#deals-from-home)
 - [Hotels](#hotels)
 - [Flights and hotels together](#flights-and-hotels-together)
 - [Saving results and handling errors](#saving-results-and-handling-errors)
@@ -277,6 +278,16 @@ missing insight is null. When the heading and the page data disagree,
 `price_insight` is null and `price_insight_error` is `markup_drift`; the offers
 still come back. History dates are the UTC date of each timestamp on the page.
 
+### Distance, price per km and the typical low
+
+A flight query carries `distance_km`, the great-circle distance of its legs; a
+round trip counts both. Each offer then carries `price_per_km`: the quoted
+total for the party over that distance, in the quote currency. When the page
+states a typical range and the fare is below its low end, the offer also has
+`below_typical_low_amount` and `below_typical_low_pct`. A field is absent when
+an airport has no coordinates or the page has no range. Explore destinations
+and flex offers carry the same distance fields.
+
 ### Choosing a fetch mode
 
 | Mode | Behavior |
@@ -508,6 +519,114 @@ on the catalog stops the search and records the shared Google cooldown. Three ca
 bodies with no `wrb.fr` payload inside 2 minutes do the same. A raw status 13 on the catalog request can stop the read, so an empty or blocked
 explore proves nothing about destinations; name routes and use `flights`,
 `dates`, or `flex` instead.
+
+## Deals from home
+
+Save where you live, then ask for fares from there:
+
+```bash
+viajante profile --home JFK,EWR --currency USD --min-distance-km 3000
+viajante deals
+viajante deals --nights 7 --max-price-per-km 0.05
+viajante deals --origin LHR --min-below-typical-pct 20
+```
+
+The profile is one local file, `profile.json` in the state directory. Only
+`deals` reads it, and a flag named on the command wins. `viajante profile`
+prints it and `--clear FIELD` (or `--clear all`) removes fields.
+`max_price_per_km` belongs to the saved currency.
+
+**Where candidates come from.** Explore is on by default and needs the
+[browser extra](../README.md#optional-browser-support). `--rss URL` adds a
+public RSS or Atom feed (up to 5). A feed only suggests a route and a date: its
+prices are never read as fares, and a feed that fails is listed in
+`coverage.sources` while the rest goes on. `--no-explore --rss URL` uses feeds
+alone. An item that does not read like "New York to Tokyo" or "JFK-NRT" is
+skipped.
+
+**The live check.** Each candidate is searched again before it is reported, for
+one adult in economy. `new_deals` holds the fares from that search that meet
+every filter, with the Google Flights link and `observed_at`. `--no-verify`
+keeps Explore's own one-way fares and marks them `verified: false`; feed routes
+are always checked.
+
+**Dates.** Without `--start`, the search uses the first day of the second month
+ahead. It stays the same all month, so later runs compare like with like.
+`--days N` checks N departure days per route and keeps the cheapest that
+qualifies. `--nights N` searches round trips.
+
+**What marks a fare.** `price_per_km`, `below_typical_low_pct` (against the low
+end of Google's own range) and `drop_from_prior_low_pct` (against the lowest
+price this machine recorded for the same search). The last one needs
+`VIAJANTE_PRICE_HISTORY=1`. A null means there is nothing to compare with, and
+a filter on that field drops the fare. Viajante never calls a fare an error
+fare.
+
+**Budget.** `--query-budget` (1 to 31, default 20) caps the flight queries:
+Explore's pricing plus the live checks. Each home airport adds one Explore
+catalog read, and a round-trip query reads up to eight return pages. Routes
+that did not fit are in `coverage.unsearched`; they were not searched.
+
+### Only what is new
+
+`--since-last` leaves out deals already reported and lists them in
+`skipped_seen`. A deal comes back after 7 days (`--seen-days`), or sooner when
+its fare falls at least 10% below the reported one. The list is
+`seen-deals.json` in the state directory. `--dry-run`, failed checks and
+unverified fares never change it.
+
+```bash
+viajante deals --since-last --quiet-when-empty --json
+```
+
+With `--quiet-when-empty` there is no output when nothing is new, and the exit
+code is 0. If Google blocked any of it, or the search failed, one line goes to
+stderr, so a broken schedule does not look like a quiet one.
+
+### Run it on a schedule
+
+Viajante has no scheduler and sends no notifications. Your own computer starts
+it, and whatever reads its output tells you. Run it at home: Google limits
+requests per IP address, and cloud servers and hosted agents share addresses
+that are often already blocked. Two or three runs a day are enough.
+
+Linux, with `crontab -e` (use the path from `which viajante`):
+
+```
+0 8,19 * * * $HOME/.local/bin/viajante deals --since-last --quiet-when-empty --json >> $HOME/deals.jsonl 2>> $HOME/deals.log
+```
+
+macOS, as `~/Library/LaunchAgents/viajante.deals.plist`, loaded with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/viajante.deals.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>viajante.deals</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/you/.local/bin/viajante</string>
+    <string>deals</string>
+    <string>--since-last</string>
+    <string>--quiet-when-empty</string>
+    <string>--json</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/Users/you/deals.jsonl</string>
+  <key>StandardErrorPath</key><string>/Users/you/deals.log</string>
+</dict>
+</plist>
+```
+
+Each run with something new appends one JSON line. A deal counts as reported
+once it is printed, so keep the file even if your notifier fails.
+
+An assistant with scheduled routines on the same computer can do both parts:
+"Every morning call `search_deals` with `since_last` true and message me only
+if `new_deals` is not empty."
 
 ## Hotels
 
@@ -847,7 +966,7 @@ Browser state and failure diagnostics live outside the checkout, under
 `~/.local/state/viajante`, in that order of preference. JSON is saved only
 when requested, using a temporary file followed by a rename. The opt-in price
 history (`price-history.jsonl`) and saved watches (`price-watches.json`) live
-there too.
+there too, as do the `deals` files (`profile.json` and `seen-deals.json`).
 
 ## Sending feedback
 
@@ -923,6 +1042,7 @@ numbers for amounts, points and numeric IDs. `get_guide()` returns the full guid
 | --- | --- |
 | Offers on specific dates | `search_flights`. Add `nearby_days` to see a calendar while keeping those offers. |
 | Daily fares between two dates | `search_dates`. Use `search_flex` to shop the lowest priced day around a target date. |
+| Low fares from home, checked live | `search_deals`, with the airports saved by `manage_profile`. |
 | Destinations from an origin | `search_explore`. For an ambiguous place name, resolve airports with `lookup_airports` first. |
 | A combined flight and stay total | `search_trip` already runs both searches. |
 | Separate tickets, explicitly requested | `search_split_tickets` shops new quotes. `combine_flights` uses existing one-way pools locally. |
@@ -1006,7 +1126,7 @@ those signatures into the client schema.
   cancelled search is not cached, not recorded for `verify_answer`, and writes
   no rate-limit cooldown.
 - **Deadline.** `deadline_seconds` (positive, finite) on `search_flights`,
-  `search_dates`, `search_flex`, `search_explore`, `search_hotels`, and
+  `search_dates`, `search_flex`, `search_explore`, `search_deals`, `search_hotels`, and
   `search_trip` bounds a call and must be a number (a string or boolean is
   rejected). `VIAJANTE_MCP_DEADLINE_SECONDS` sets a default for the MCP process,
   is validated at startup (the server exits with a clear error if it is not a
@@ -1034,13 +1154,14 @@ those signatures into the client schema.
 
 ### MCP client compatibility
 
-- **Annotations and titles.** All 24 tools carry a title and annotations
+- **Annotations and titles.** All 26 tools carry a title and annotations
   (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`),
-  except `watch_price`, which writes (it saves the watch and records the
-  observation): `readOnlyHint: false`, `idempotentHint: false`,
+  except the three that write a local file: `watch_price` (the watch and its
+  observation), `search_deals` (deals already reported, with `since_last`) and
+  `manage_profile`. Those have `readOnlyHint: false`, `idempotentHint: false`,
   `destructiveHint: false`. `openWorldHint` is `true` for the tools that ask a
   provider (`search_flights`, `search_dates`, `search_flex`, `search_explore`,
-  `search_hotels`, `search_hotel_rooms`, `search_trip`, `search_split_tickets`,
+  `search_deals`, `search_hotels`, `search_hotel_rooms`, `search_trip`, `search_split_tickets`,
   `search_hidden_city`, `recheck_offer`, `watch_price`, `get_hotel_details`)
   and `false` for the local ones. `get_hotel_details` with `room_rates` false
   does not take the search worker. This needs `mcp>=2.3.0`.

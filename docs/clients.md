@@ -98,6 +98,9 @@ PATH. From Python, `get_flights(...).to_dict()` is JSON-ready (see the
 [Python library](usage.md#python-library)). A cloud sandbox shares an IP that Google may block;
 read `error_code` and `retry_after`, and do not retry a `rate_limited` result.
 
+To look for deals from your home airport on a schedule, see
+[Run it on a schedule](usage.md#run-it-on-a-schedule).
+
 ## Gemini CLI
 
 ```

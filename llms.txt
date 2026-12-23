@@ -46,7 +46,7 @@ spreadsheet or a currency server: `docs/composition.md`.
 
 ## Tools
 
-Twenty-two tools.
+Twenty-six tools.
 
 Every result (except lookup_airports) opens with an envelope: status, completeness, empty_reason (provider_empty | filtered_out | not_loaded), retry_after, observed_at. Only provider_empty means "none found".
 
@@ -79,6 +79,12 @@ Every result (except lookup_airports) opens with an envelope: status, completene
   above 30 is clamped to 30 and named in `warnings`. A month window still
   shops one date; an empty shop that day is `not_loaded` for that
   `shopped_date`, not `no_results` and not `provider_empty` for the month.
+- search_deals: low fares from the home airports saved with manage_profile, or from
+  `origins`. Candidates come from Explore and from public `rss` feeds, which only
+  suggest routes; each is then searched live. since_last leaves out deals already
+  reported. query_budget caps the queries. Unsearched routes are in coverage.
+- manage_profile: local read or write of home airports, currency and deal filters.
+  Only search_deals uses it.
 - search_hotels: total-stay prices. Currency required. Default source google.
 - search_hotel_rooms: Skiplagged room rates for one named hotel, in USD.
 - get_hotel_details: read a hotel offer this process returned. room_rates must
