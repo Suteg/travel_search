@@ -199,8 +199,9 @@ def run_deals(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     # A scheduled run that could not look must not pass for one that found nothing.
-    if result["status"] not in {"ok", "no_results"}:
-        print(f"{result['status']}: {result['empty_note']}", file=sys.stderr)
+    if result["status"] not in {"ok", "no_results"} or result["error_code"] == "blocked":
+        note = result["empty_note"] or result["completeness_note"]
+        print(f"{result['status']}: {note}", file=sys.stderr)
     if "error" in result["seen_state"]:
         print(f"error: {result['seen_state']['error']}", file=sys.stderr)
     if quiet and not result["new_deals"]:

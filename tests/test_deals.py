@@ -242,6 +242,12 @@ class DealTests(unittest.TestCase):
         code, out, err = cli("--quiet-when-empty")
         self.assertEqual((code, out), (0, ""))
         self.assertIn("rate_limited", err)
+        # One live check is blocked while the others answer with fares already reported.
+        self.explore_error = None
+        self.live["NRT"] = BLOCKED
+        code, out, err = cli("--quiet-when-empty")
+        self.assertEqual((code, out), (0, ""))
+        self.assertTrue(err.startswith("ok: "))
 
 
 if __name__ == "__main__":
