@@ -9,6 +9,26 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-23
+
+### Added
+
+- `viajante deals` and MCP `search_deals` look for low fares from your home
+  airports. Candidates come from Explore and from public RSS or Atom feeds you
+  name with `--rss`. Each one is searched again live before it is reported. A
+  feed only suggests a route and a date; its prices are never used.
+- `deals` filters by distance, price, price per km, stops, region, percent below
+  Google's typical low and percent below the lowest price recorded here.
+  `--query-budget` caps the flight queries. Routes left out are listed.
+- `deals --since-last` reports a deal once, then again after 7 days or when its
+  fare falls at least 10%. `--quiet-when-empty` prints nothing when nothing is
+  new, for `cron` or `launchd`.
+- `viajante profile` and MCP `manage_profile` save your home airports, currency
+  and default deal filters in a local file. Only `deals` reads it.
+- Flight, flex and explore JSON carry `distance_km` and `price_per_km`, in the
+  quote currency. Flight offers below the low end of Google's typical range also
+  carry `below_typical_low_amount` and `below_typical_low_pct`.
+
 ## [1.8.2] - 2026-12-21
 
 ### Fixed
@@ -831,7 +851,8 @@ history up to commit 6ee0fb7.
 
 First public release.
 
-[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.8.2...main
+[Unreleased]: https://github.com/felipebasurto/viajante/compare/v1.9.0...main
+[1.9.0]: https://github.com/felipebasurto/viajante/compare/v1.8.2...v1.9.0
 [1.8.2]: https://github.com/felipebasurto/viajante/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/felipebasurto/viajante/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/felipebasurto/viajante/compare/v1.7.0...v1.8.0
