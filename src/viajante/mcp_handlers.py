@@ -29,6 +29,7 @@ from viajante.dates import (
     search_flex,
     validate_date_window,
 )
+from viajante.deals import DEFAULT_QUERY_BUDGET, DEFAULT_SEEN_DAYS, search_deals
 from viajante.details import get_hotel_details
 from viajante.envelope import stamp_local, stamp_recheck, stamp_search, stamp_split
 from viajante.evidence import (
@@ -105,7 +106,7 @@ from viajante.split import (
 )
 from viajante.split_filters import SplitFilters
 from viajante.stays import plan_stay_blocks, split_stay_costs
-from viajante.storage import reports_payload
+from viajante.storage import UnreadableStateError, reports_payload
 from viajante.trip import search_trip, stay_window_from_trips
 from viajante.validate import validate_itinerary
 
@@ -711,6 +712,63 @@ def search_flex_tool(
         )
     )
     return _searched(reports_payload(report), report)
+
+
+def search_deals_tool(
+    origins: Optional[Sequence[str]] = None,
+    start: Optional[str] = None,
+    *,
+    days: int = 1,
+    nights: Optional[int] = None,
+    explore: bool = True,
+    rss: Optional[Sequence[str]] = None,
+    verify: bool = True,
+    currency: Optional[str] = None,
+    max_stops: Optional[int] = None,
+    min_distance_km: Optional[float] = None,
+    exclude_regions: Optional[str] = None,
+    max_price: Optional[float] = None,
+    max_price_per_km: Optional[float] = None,
+    min_below_typical_pct: Optional[float] = None,
+    min_drop_pct: Optional[float] = None,
+    query_budget: int = DEFAULT_QUERY_BUDGET,
+    since_last: bool = False,
+    seen_days: int = DEFAULT_SEEN_DAYS,
+    dry_run: bool = False,
+    deadline_seconds: Optional[float] = None,
+) -> Mapping[str, object]:
+    try:
+        return _with_search_lock(
+            lambda: search_deals(
+                origins,
+                start=date.fromisoformat(start) if start else None,
+                days=days,
+                nights=nights,
+                explore=explore,
+                rss=rss or (),
+                verify=verify,
+                currency=currency,
+                max_stops=max_stops,
+                min_distance_km=min_distance_km,
+                exclude_regions=exclude_regions,
+                max_price=max_price,
+                max_price_per_km=max_price_per_km,
+                min_below_typical_pct=min_below_typical_pct,
+                min_drop_pct=min_drop_pct,
+                query_budget=query_budget,
+                since_last=since_last,
+                seen_days=seen_days,
+                dry_run=dry_run,
+                deadline_seconds=deadline_seconds,
+            )
+        )
+    except UnreadableStateError as exc:
+        return stamp_local(
+            {"new_deals": None, "read_error": exc.reason},
+            status="failed",
+            completeness="blocked",
+            error_code="state_unreadable",
+        )
 
 
 @_cached

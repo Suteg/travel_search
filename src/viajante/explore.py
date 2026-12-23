@@ -17,6 +17,7 @@ from viajante.airports import (
     is_known_iata,
     metro_members,
     parse_exclude_regions,
+    route_distance_km,
 )
 from viajante.control import checkpoint, controlled
 from viajante.dates import _fetch_or_exception, calendar_trip, one_or_many
@@ -168,6 +169,7 @@ def search_explore(
     exclude_airports: Optional[Sequence[str]] = None,
     include_airports: Optional[Sequence[str]] = None,
     exclude_regions: Optional[Sequence[str]] = None,
+    min_distance_km: Optional[float] = None,
     depart_window: Optional[Tuple[int, int]] = None,
     arrive_before: Optional[int] = None,
     depart_after: Optional[int] = None,
@@ -288,6 +290,9 @@ def search_explore(
             and not (
                 parsed_exclude_regions
                 and dest_blocked_by_exclude_regions(place.iata, parsed_exclude_regions)
+            )
+            and not (
+                min_distance_km and (route_distance_km((code, place.iata)) or 0) < min_distance_km
             )
         )
         chosen = places[:top]

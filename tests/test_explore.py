@@ -1447,6 +1447,14 @@ class ExcludeRegionsExploreTests(unittest.TestCase):
             [query.destination for query in unnamed.fetched_queries], ["HND", "LHR", "AKL"]
         )
 
+    def test_min_distance_drops_near_and_unlocated_places_before_top(self) -> None:
+        places = tuple(CompactExplorePlace(code, code, "") for code in ("HND", "ZZZ", "LHR"))
+        source = FakeExploreSource(places, prices={"LHR": (_card(price="€55"),)})
+        report = search_explore(
+            "NRT", date(2026, 9, 15), days=7, top=1, min_distance_km=3000, source=source
+        )
+        self.assertEqual([row.iata for row in report.destinations], ["LHR"])
+
     def test_unknown_tz_drops_under_named_filter(self) -> None:
         places = (
             CompactExplorePlace("OPO", "Porto", "Portugal"),
