@@ -10,11 +10,11 @@ from viajante.airports import (
     airport_geo,
     canonical_city_name,
     city_name_forms,
+    great_circle_km,
     lookup_airports,
     metro_of,
 )
 from viajante.envelope import ENVELOPE_KEYS, stamp_local, stamp_search
-from viajante.hotels import _raw_distance_km
 from viajante.skiplagged_hotels import (
     _SUBDIVISION,
     _country_for_city,
@@ -126,7 +126,7 @@ def _places(hits) -> list[list[int]]:
             close = False
             left_geo, right_geo = geos[left], geos[right]
             if left_geo and right_geo:
-                close = _raw_distance_km(left_geo, right_geo[0], right_geo[1]) <= _PLACE_KM
+                close = great_circle_km(left_geo, right_geo) <= _PLACE_KM
             if same_metro or close:
                 parent[find(left)] = find(right)
     groups: dict[int, list[int]] = {}
@@ -141,7 +141,7 @@ def _near_places(hits, groups, point: tuple[float, float]) -> list[list[int]]:
         close = False
         for index in group:
             geo = airport_geo(hits[index].iata)
-            if geo and _raw_distance_km(point, geo[1], geo[2]) <= _PLACE_KM:
+            if geo and great_circle_km(point, geo[1:]) <= _PLACE_KM:
                 close = True
                 break
         if close:
@@ -372,7 +372,7 @@ def get_hotel_details(
                 return _filtered(detail, "property_mismatch")
     if anchor is not None:
         quoted = _point(quotes)
-        if quoted is None or _raw_distance_km(anchor, quoted[0], quoted[1]) > _PROPERTY_KM:
+        if quoted is None or great_circle_km(anchor, quoted) > _PROPERTY_KM:
             detail["room_rates_status"] = "inconclusive"
             detail["reason"] = (
                 "room quote coordinates do not match the original hotel; not a quote for that stay"

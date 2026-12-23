@@ -3,6 +3,7 @@ from __future__ import annotations
 import _isolate  # noqa: F401
 import unittest
 from datetime import date, datetime, timezone
+from unittest.mock import patch
 
 from _json_contract import assert_json_serialisable, assert_no_forbidden_keys
 from viajante.google_flights import google_flights_url
@@ -43,7 +44,15 @@ QUERY_KEYS = {
     "adults",
     "cabin",
 }
-SUCCESS_KEYS = {"status", "query", "raw_count", "eligible_count", "offers", "price_insight"}
+SUCCESS_KEYS = {
+    "status",
+    "query",
+    "raw_count",
+    "eligible_count",
+    "offers",
+    "price_insight",
+    "distance_km",
+}
 INSIGHT_KEYS = {
     "source",
     "level",
@@ -155,7 +164,9 @@ class JsonContractTests(unittest.TestCase):
         self.assertIsNone(success["price_insight"])
         self.assertNotIn("price_insight_error", success)
         self.assertEqual(set(success["query"]), QUERY_KEYS | {"google_flights_url"})
-        self.assertEqual(set(success["offers"][0]), OFFER_KEYS | {"google_flights_url"})
+        self.assertEqual(
+            set(success["offers"][0]), OFFER_KEYS | {"google_flights_url", "price_per_km"}
+        )
         self.assertTrue(
             str(success["query"]["google_flights_url"]).startswith(
                 "https://www.google.com/travel/flights/search?"
@@ -486,6 +497,63 @@ class JsonContractTests(unittest.TestCase):
         self.assertIsNone(drifted["price_insight"])
         self.assertEqual(drifted["price_insight_error"], "markup_drift")
         self.assertEqual(set(drifted), SUCCESS_KEYS | {"price_insight_error"})
+
+    def test_distance_and_below_typical_low_come_only_from_owned_values(self) -> None:
+        offer = self.offer(price=99.0)
+        insight = PriceInsight(
+            level="low",
+            lowest=99.0,
+            typical_range=(170.0, 465.0),
+            currency="USD",
+            page_label="Prices are currently low",
+        )
+        one_way = FlightQuery("JFK", "LHR", date(2026, 9, 1))
+        packaged = RoundTrip("JFK", "LHR", date(2026, 9, 1), date(2026, 9, 8))
+
+        def row(query, currency="USD", insight=insight, offer=offer):
+            return QuerySuccess(
+                query=query,
+                raw_count=1,
+                eligible_count=1,
+                offers=(offer,),
+                price_insight=insight,
+            ).to_dict(currency=currency)
+
+        single, both = row(one_way), row(packaged)
+        self.assertAlmostEqual(single["distance_km"], 5540, delta=10)
+        self.assertAlmostEqual(both["distance_km"], 2 * single["distance_km"], delta=1)
+        self.assertEqual(
+            single["offers"][0]["price_per_km"], round(99.0 / single["distance_km"], 4)
+        )
+        self.assertEqual(single["offers"][0]["below_typical_low_amount"], 71.0)
+        self.assertEqual(single["offers"][0]["below_typical_low_pct"], 41.8)
+        for absent in (
+            row(one_way, currency="GBP"),
+            row(one_way, insight=None),
+            row(one_way, offer=self.offer(price=170.0)),
+        ):
+            self.assertNotIn("below_typical_low_amount", absent["offers"][0])
+            self.assertNotIn("below_typical_low_pct", absent["offers"][0])
+        with patch("viajante.airports.airport_geo", return_value=None):
+            unknown = row(one_way)
+        self.assertNotIn("distance_km", unknown)
+        self.assertNotIn("price_per_km", unknown["offers"][0])
+
+    @staticmethod
+    def offer(price: float) -> FlightOffer:
+        return FlightOffer(
+            airline="JetBlue",
+            departure="07:15",
+            arrival="19:40",
+            price_text=f"${price:g}",
+            price=price,
+            duration="7 hr 25 min",
+            duration_hours=7.42,
+            stops="Nonstop",
+            stops_count=0,
+            baggage_buffer=0,
+            needs_bag_verify=False,
+        )
 
     def test_stops_compare_omits_an_empty_side(self) -> None:
         query = FlightQuery("JFK", "LHR", date(2026, 9, 1), max_stops=1)

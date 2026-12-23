@@ -73,7 +73,9 @@ class ExploreJsonContractTests(unittest.TestCase):
         self.assertEqual(set(data["error"]), ERROR_KEYS)
 
     def test_destination_shape_is_exact(self) -> None:
-        self.assertEqual(set(self.data["destinations"][0]), DESTINATION_KEYS)
+        self.assertEqual(
+            set(self.data["destinations"][0]), DESTINATION_KEYS | {"distance_km", "price_per_km"}
+        )
 
     def test_declared_constants_are_stable(self) -> None:
         self.assertEqual(self.data["schema_version"], 2)

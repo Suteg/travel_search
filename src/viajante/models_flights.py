@@ -17,6 +17,7 @@ from typing import (
     Union,
 )
 
+from viajante.airports import price_per_km, route_distance_km
 from viajante.models_common import (
     MAX_STOPS_CHOICES,
     EmptyReason,
@@ -675,6 +676,20 @@ class PriceInsight:
         }
 
 
+def offer_signals(
+    price: float, distance_km: Optional[int], insight: Optional[PriceInsight], currency: str
+) -> dict[str, object]:
+    """Price per km, and the gap below Google's typical low. Only what is proven is present."""
+    payload: dict[str, object] = {}
+    _put_present(payload, "price_per_km", price_per_km(price, distance_km))
+    if insight is not None and insight.typical_range and insight.currency == currency:
+        low = insight.typical_range[0]
+        if price < low:
+            payload["below_typical_low_amount"] = round(low - price, 2)
+            payload["below_typical_low_pct"] = round((low - price) / low * 100, 1)
+    return payload
+
+
 RECOMMENDATION_SCHEMA_VERSION = 2
 
 RELAX_ORDER: Tuple[str, ...] = (
@@ -832,13 +847,21 @@ class QuerySuccess:
         query = dict(self.query.to_dict())
         if self.google_flights_url:
             query["google_flights_url"] = self.google_flights_url
+        distance = route_distance_km(*((leg.origin, leg.destination) for leg in self.query.legs))
         payload: dict[str, object] = {
             "status": self.status,
             "query": query,
             "raw_count": self.raw_count,
             "eligible_count": self.eligible_count,
-            "offers": [offer.to_dict(currency) for offer in self.offers],
+            "offers": [
+                {
+                    **offer.to_dict(currency),
+                    **offer_signals(offer.price, distance, self.price_insight, currency),
+                }
+                for offer in self.offers
+            ],
         }
+        _put_present(payload, "distance_km", distance)
         if self.page_errors:
             payload["page_errors"] = [error.to_dict() for error in self.page_errors]
         if self.scope_bound:

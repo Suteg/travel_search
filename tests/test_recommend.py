@@ -528,6 +528,7 @@ class PipelineTests(unittest.TestCase):
                 "stops_compare",
                 "recommendation",
                 "price_insight",
+                "distance_km",
             },
             set(with_rec),
         )

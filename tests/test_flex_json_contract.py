@@ -35,6 +35,7 @@ REPORT_KEYS = {
     "coverage",
     "days",
     "offers",
+    "distance_km",
 }
 RT_REPORT_KEYS = REPORT_KEYS | {"nights", "return_date"}
 FLEX_FETCH_BACKENDS = {"calendar", "calendar_then_sweep"}

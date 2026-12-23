@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import marshal
+import math
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
@@ -297,6 +298,37 @@ def airport_geo(code: str) -> Optional[tuple[str, float, float]]:
     if len(text) != 3 or not text.isalpha():
         return None
     return _airport_geo_index().get(text)
+
+
+def great_circle_km(start: Tuple[float, float], end: Tuple[float, float]) -> float:
+    """Straight-line kilometres between two (latitude, longitude) points, unrounded."""
+    lat1, lng1, lat2, lng2 = map(math.radians, (*start, *end))
+    half = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lng2 - lng1) / 2) ** 2
+    )
+    return 2 * 6371.0088 * math.asin(math.sqrt(min(1.0, max(0.0, half))))
+
+
+def route_distance_km(*legs: Tuple[str, str]) -> Optional[int]:
+    """Whole great-circle km over (origin, destination) legs. None if any end has no coordinates.
+
+    A round trip names both of its legs, so it is twice the one-way distance.
+    """
+    total = 0.0
+    for origin, destination in legs:
+        start, end = airport_geo(origin), airport_geo(destination)
+        if start is None or end is None:
+            return None
+        total += great_circle_km(start[1:], end[1:])
+    return round(total) or None
+
+
+def price_per_km(price: Optional[float], distance_km: Optional[int]) -> Optional[float]:
+    """Fare per great-circle km in the fare's own currency. None when either is unknown."""
+    if price is None or not distance_km:
+        return None
+    return round(price / distance_km, 4)
 
 
 def owned_tz_region_tokens() -> frozenset[str]:

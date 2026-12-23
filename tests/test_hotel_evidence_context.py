@@ -13,12 +13,13 @@ from urllib.parse import parse_qs, urlparse
 
 from test_google_hotels import _hotel_record, _search_payload, _wrap_wrb
 from test_hotels import FakeSource, _located, _two_stays, card, offer, query
+from viajante.airports import great_circle_km
 from viajante.cli import main
 from viajante.cli_report import _print_hotel_offer_details
 from viajante.google_flights import SweepHttpResponse
 from viajante.google_hotels import GoogleHotelsSource, build_applied_filters
 from viajante.google_hotels_rpc import parse_hotels_page
-from viajante.hotels import _is_eligible, _normalize_card, _raw_distance_km, search_hotels
+from viajante.hotels import _is_eligible, _normalize_card, search_hotels
 from viajante.mcp_handlers import search_hotels_tool
 from viajante.models import CancellationEvidence, HotelPage, LodgingKind, PropertyTypeEvidence
 from viajante.runtime import get_runtime_info
@@ -221,7 +222,7 @@ class HotelRadiusRegressions(unittest.TestCase):
             _located("Inside", "30 €", 0.01, 0),
             _located("Outside rounding edge", "3 €", 0.00903, 0),
         )
-        exact = _raw_distance_km((0, 0), 0.00903, 0)
+        exact = great_circle_km((0, 0), (0.00903, 0))
         self.assertGreater(exact, 1)
         self.assertEqual(round(exact, 2), 1)
         bounded = _two_stays(cards, cards, near=(0, 0), max_distance_km=2)
