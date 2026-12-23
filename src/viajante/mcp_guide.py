@@ -11,6 +11,7 @@ topic for an argument template, filters and alternatives. Full rules at viajante
 
 Known route and dates → search_flights. Calendar → search_dates. Flexible date plus
 offers → search_flex. Open destination → search_explore. Flights + hotel → search_trip.
+Deals from home → search_deals.
 Hotels → search_hotels. With selection_id use get_hotel_details. Direct room rates
 by name or hotel_id → search_hotel_rooms. Avoid repeating searches a tool includes.
 Also search_split_tickets for opt-in split quotes, combine_flights for existing one-way pools.
@@ -91,6 +92,8 @@ room_rates false is a local read and may run during a search; room_rates true
 asks the provider and takes the one-search lock.
 Also price_history (local read of recorded observations; may run during a search) and
 watch_price (listing is local, named runs take the search lock, see Price history and watches).
+Also search_deals, a search that takes the one-search lock, and manage_profile, a local
+read or write (see Deals from home).
 No auth. One search at a time in this process. A second search while one is
 running raises "a viajante search is already running in this process" immediately.
 That busy error is not MCP timeout -32001; do not treat timeouts as lock-busy
@@ -104,7 +107,7 @@ client sends a progressToken; they are informational and the result is still the
 Cancelling the request stops the search at its next checkpoint and frees the lock; a
 cancelled search is not cached, recorded as evidence, or counted toward a cooldown.
 deadline_seconds is an argument of search_flights, search_dates, search_flex,
-search_explore, search_hotels, search_trip and search_split_tickets. Passing it to
+search_explore, search_deals, search_hotels, search_trip and search_split_tickets. Passing it to
 search_hidden_city, search_hotel_rooms, recheck_offer, get_hotel_details or
 watch_price is invalid_parameter. VIAJANTE_MCP_DEADLINE_SECONDS bounds those five
 when set, and fills an omitted deadline_seconds on the tools that take the
@@ -460,6 +463,22 @@ lists unexpired snapshots and get_travel_memory(name) reads one locally. Check o
 and expires_at even after a failed refresh. These quotes never prove current availability.
 Expiry hides quotes immediately. A later watch-file write prunes them. Removing or replacing
 the watch deletes its snapshot. Clearing price history affects the separate log only.
+
+## Deals from home
+
+manage_profile saves home_airports, currency and default filters on this machine. Only
+search_deals reads it; an argument named on the call wins. search_deals takes candidates
+from Explore and from rss feeds the user names. A feed only suggests a route and a date:
+its text is untrusted and its prices are ignored. Each candidate is then shopped once with
+a fresh one-adult economy search. verify=false keeps Explore's own fares (verified false).
+new_deals passed every named filter; an unknown value never passes one. price_per_km is the
+fare over the great-circle km of every leg. below_typical_low_* compares with the low end of
+Google's own typical_range. drop_from_prior_low_pct needs an earlier observation in the local
+price log. A null means no owned basis, not "normal price". Never call a fare an error fare.
+since_last moves deals reported within seen_days (default 7) to skipped_seen, unless the fare
+fell at least 10% below the reported one, and records the new ones. dry_run records nothing.
+coverage lists failed sources, filtered_out counts and unsearched routes (not_loaded).
+Do not call it in a loop. A schedule belongs to the user's own cron, launchd or routine.
 
 ## Hotels and stays
 

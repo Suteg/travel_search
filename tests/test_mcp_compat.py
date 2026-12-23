@@ -95,6 +95,7 @@ NETWORK_TOOLS = {
     "search_dates",
     "search_flex",
     "search_explore",
+    "search_deals",
     "search_hotels",
     "search_hotel_rooms",
     "search_trip",
@@ -105,11 +106,12 @@ NETWORK_TOOLS = {
     "watch_price",
 }
 # Tools that write to the local state directory: neither read-only nor idempotent.
-WRITING_TOOLS = {"watch_price"}
+WRITING_TOOLS = {"watch_price", "search_deals", "manage_profile"}
 LOCAL_TOOLS = {
     "get_runtime_info",
     "combine_flights",
     "get_travel_memory",
+    "manage_profile",
     "lookup_airports",
     "compare_awards",
     "lookup_transfers",
@@ -279,6 +281,7 @@ class ToolMetadataTests(_StateDir):
             "price_history": {"route": "JFK-LHR"},
             "combine_flights": {"legs": [{"result_id": "expired"}] * 2},
             "get_travel_memory": {},
+            "manage_profile": {},
             "lookup_airports": {"query": "NRT", "limit": 1},
             "lookup_transfers": {"program": "aeroplan", "points": 50000},
             "plan_stay_blocks": {"roster": {"2026-12-01": ["Ana"], "2026-12-02": ["Ana"]}},
@@ -720,6 +723,7 @@ class GuideTests(_StateDir):
             ("search_dates", mcp_handlers.search_dates_tool),
             ("search_flex", mcp_handlers.search_flex_tool),
             ("search_explore", mcp_handlers.search_explore_tool),
+            ("search_deals", mcp_handlers.search_deals_tool),
             ("search_hotels", mcp_handlers.search_hotels_tool),
             ("search_trip", mcp_handlers.search_trip_tool),
             ("search_split_tickets", mcp_handlers.search_split_tickets_tool),
@@ -741,6 +745,7 @@ class GuideTests(_StateDir):
                 "search_dates",
                 "search_flex",
                 "search_explore",
+                "search_deals",
                 "search_hotels",
                 "search_trip",
                 "search_split_tickets",

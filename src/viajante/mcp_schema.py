@@ -10,6 +10,7 @@ from viajante.flight_offers import FLIGHT_SORTS
 from viajante.hotels import HotelSourceName
 from viajante.mcp_handlers import MAX_HOTEL_STAYS
 from viajante.models_common import MAX_STOPS_CHOICES, EvidenceLevel, FlightCabin
+from viajante.profile import PROFILE_FIELDS
 from viajante.skiplagged import MAX_SEARCH_ADULTS as MAX_HIDDEN_CITY_ADULTS
 from viajante.skiplagged_hotels import MAX_DETAIL_ROOMS, MAX_SEARCH_ADULTS
 from viajante.split import MAX_SPLIT_HUBS
@@ -40,6 +41,19 @@ _HINTS = {
     "allow_substitute": "Permit a different flight if the original is missing.",
     "allow_loose_match": "Allow carrier and clock matching for missing identity.",
     "topic": "choose or an exact tool name. Omit for full guide.",
+}
+_DEAL_HINTS = {
+    "start": "Default: first day of the second month ahead.",
+    "days": "Departure days checked per route.",
+    "query_budget": "Explore pricing plus live checks.",
+    "rss": "Public feed URLs. Their prices are ignored.",
+    "verify": "False keeps Explore's own fares.",
+    "min_distance_km": "One way, great circle.",
+    "max_price_per_km": "In currency, over the km of every leg.",
+    "min_below_typical_pct": "Below the low end of Google's typical range.",
+    "min_drop_pct": "Below the recorded prior low. Needs the local price log.",
+    "seen_days": "Days a reported deal stays out.",
+    "dry_run": "Do not record deals as reported.",
 }
 # Common flight filters live once in focused help instead of repeating in
 # every tool schema sent at connection time.
@@ -238,6 +252,12 @@ def describe_input(name: str, schema: dict) -> dict:
             props[key]["enum"] = [0]
         props["adults"]["maximum"] = 1
         props["cabin"]["enum"] = ["economy"]
+    elif name in {"search_deals", "manage_profile"}:
+        for field, text in _DEAL_HINTS.items():
+            if field in props:
+                props[field]["description"] = text
+        if name == "manage_profile":
+            _value(props["clear"])["items"]["enum"] = [*PROFILE_FIELDS, "all"]
     elif name == "search_hidden_city":
         props["adults"]["maximum"] = MAX_HIDDEN_CITY_ADULTS
     elif name == "search_hotel_rooms":

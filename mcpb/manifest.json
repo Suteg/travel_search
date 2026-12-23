@@ -58,6 +58,10 @@
       "description": "Discover destinations when only the origin is known."
     },
     {
+      "name": "search_deals",
+      "description": "Find low fares from the home airports, check each live and report new ones."
+    },
+    {
       "name": "lookup_airports",
       "description": "Resolve a city or IATA code to airports."
     },
@@ -124,6 +128,10 @@
     {
       "name": "get_travel_memory",
       "description": "Read a historical watch snapshot without refreshing prices."
+    },
+    {
+      "name": "manage_profile",
+      "description": "Read or save the home airports and deal filters."
     },
     {
       "name": "get_runtime_info",

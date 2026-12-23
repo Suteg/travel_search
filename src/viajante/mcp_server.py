@@ -61,6 +61,7 @@ from viajante.mcp_handlers import (
     plan_stay_blocks_tool,
     recheck_offer_tool,
     search_dates_tool,
+    search_deals_tool,
     search_explore_tool,
     search_flex_tool,
     search_flights_tool,
@@ -76,6 +77,7 @@ from viajante.mcp_handlers import (
 from viajante.mcp_schema import describe_input, filter_help
 from viajante.models import EmptyReason
 from viajante.orchestration import classify_failure as classify_provider_failure
+from viajante.profile import manage_profile_tool
 from viajante.runtime import get_runtime_info as runtime_info
 from viajante.runtime import package_version
 from viajante.watch import get_travel_memory_tool, price_history_tool, watch_price_tool
@@ -115,7 +117,8 @@ Tools: search_flights, get_hotel_details, search_dates, search_flex, search_expl
 search_hotels, search_hotel_rooms, search_trip, search_split_tickets, lookup_airports,
 search_hidden_city, compare_awards, lookup_transfers, validate_itinerary, recheck_offer,
 plan_stay_blocks, split_stay_costs, verify_answer, price_history, watch_price,
-get_runtime_info, combine_flights, get_travel_memory, get_guide.
+get_runtime_info, combine_flights, get_travel_memory, search_deals, manage_profile,
+get_guide.
 
 Server instructions (the full guide is the viajante://guide resource):
 
@@ -790,6 +793,12 @@ def build_server():
         A metro expands sequentially. Even a month shops only its start date.
         An unpriced destination is not_loaded. For named destinations use search_flights."""
 
+    @tool("Find home-airport deals", search_deals_tool, network=True, writes=True)
+    def search_deals():
+        """Omit origins to use the saved profile. new_deals holds fares that met every
+        filter. rss text only suggests routes. since_last leaves out deals already reported
+        and records the new ones. Set the profile with manage_profile. One adult, economy."""
+
     @tool("Search hotels", search_hotels_tool, network=True, ui_resource=APP_URI)
     def search_hotels():
         """Pass location, check_in and check_out together or use stays.
@@ -892,6 +901,11 @@ def build_server():
         """No arguments lists unexpired snapshots. Name reads one.
         Only watch_price with remember_hours stores these. Check observed_at
         and expires_at. Never claim current availability."""
+
+    @tool("Home-airport profile", manage_profile_tool, network=False, writes=True)
+    def manage_profile():
+        """Local. No arguments reads it. Named fields are saved, clear removes fields.
+        Only search_deals uses it."""
 
     @tool("Operational guide", network=False, returns=GuideEnvelope)
     def get_guide(topic: Optional[str] = None) -> dict:

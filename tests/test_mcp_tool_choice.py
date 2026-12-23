@@ -31,6 +31,8 @@ def fill(template):
         "points": 25000,
         "taxes": 30,
         "amount": 500,
+        "km": 3000,
+        "feed_url": "https://example.com/deals.xml",
         "currency": "USD",
         "person": "Ana",
         "watch_name": "test",

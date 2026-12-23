@@ -27,7 +27,17 @@ USES = {
     "search_explore": Use(
         "Discover destinations when only the origin is known.",
         {"origin": "<origin>", "start": "<date>"},
-        ("lookup_airports", "search_flights"),
+        ("lookup_airports", "search_flights", "search_deals"),
+    ),
+    "search_deals": Use(
+        "Find low fares from the home airports, check each live and report new ones.",
+        {"origins": ["<origin>"], "min_distance_km": "<km>"},
+        ("search_explore", "manage_profile", "watch_price"),
+    ),
+    "manage_profile": Use(
+        "Read or save the home airports and deal filters.",
+        {"home_airports": ["<origin>"], "currency": "<currency>"},
+        ("search_deals",),
     ),
     "search_dates": Use(
         "Get a fare calendar for a fixed route and explicit date range.",
@@ -173,6 +183,12 @@ _VARIANTS = {
     },
     "search_dates": {"round_trip": {**USES["search_dates"].template, "nights": 3}},
     "search_explore": {"month": {"origin": "<origin>", "month": "<month>"}},
+    "search_deals": {
+        "new_since_last_run": {"since_last": True},
+        "round_trips_below_typical": {"nights": 7, "min_below_typical_pct": 10},
+        "feed_only": {"explore": False, "rss": ["<feed_url>"]},
+    },
+    "manage_profile": {"read": {}, "clear": {"clear": ["max_price_per_km"]}},
     "search_split_tickets": {"mixed_one_ways": {"route": _DAY + ":<later_date>", "trip": "rt"}},
     "combine_flights": {
         "batch": {"legs": [{"result_id": "<result_id>", "query_index": i} for i in range(2)]}
@@ -228,7 +244,14 @@ def matching_alternative(
     matches = [
         candidate
         for candidate in USES[name].alternatives
-        if candidate not in {"watch_price", "search_hidden_city", "search_split_tickets"}
+        if candidate
+        not in {
+            "watch_price",
+            "search_hidden_city",
+            "search_split_tickets",
+            "search_deals",
+            "manage_profile",
+        }
         and keys <= declared[candidate]
         and _distinct_shape(candidate, keys)
     ]
