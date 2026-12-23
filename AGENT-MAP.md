@@ -69,6 +69,7 @@
 - MCP evidence ledger and `verify_answer`: `src/viajante/evidence.py`
 - Opt-in observation log, per-query trend, recording hooks: `src/viajante/history.py`
 - Saved on-demand `watch` and the `price_history` / `watch_price` tool bodies: `src/viajante/watch.py`; their CLI: `src/viajante/history_cli.py`
+- Home-airport deal search, its filters and seen state: `src/viajante/deals.py`; RSS/Atom route hints: `src/viajante/feeds.py`; saved profile: `src/viajante/profile.py`; their CLI: `src/viajante/deals_cli.py`
 - Search control (cancel, deadline, progress): `src/viajante/control.py`
 - Repo junk cleaner: `scripts/clean-repo.py`
 - Weekly live canary (two real searches, never gates a pull request): `scripts/canary.py`, `.github/workflows/canary.yml`

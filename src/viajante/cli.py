@@ -41,6 +41,8 @@ from viajante.dates import (
     search_flex,
     validate_date_window,
 )
+from viajante.deals_cli import add_parsers as add_deals_parsers
+from viajante.deals_cli import run_deals, run_profile
 from viajante.explore import (
     DEFAULT_EXPLORE_TOP,
     MAX_EXPLORE_TOP,
@@ -2111,6 +2113,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-browser", action="store_true", help="Print the link without opening a browser"
     )
     add_history_parsers(sub)
+    add_deals_parsers(sub)
     return parser
 
 
@@ -2170,6 +2173,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return run_history(args)
         if args.cmd == "watch":
             return run_watch(args)
+        if args.cmd == "deals":
+            return run_deals(args)
+        if args.cmd == "profile":
+            return run_profile(args)
     except Exception:
         if debug:
             traceback.print_exc(file=sys.stderr)

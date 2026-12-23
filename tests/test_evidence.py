@@ -82,6 +82,11 @@ class VerifyAnswerTests(unittest.TestCase):
         )
         self.assertTrue(evidence.verify_answer("bag buffer 0 USD")["ok"])
 
+    def test_a_price_per_km_owns_only_its_own_amount(self) -> None:
+        evidence.record({"currency": "USD", "queries": [{"offers": [{"price_per_km": 0.0486}]}]})
+        self.assertTrue(evidence.owns_amounts([0.05], "USD"))
+        self.assertFalse(evidence.owns_amounts([0.9], "USD"))
+
     def test_recommendation_scores_are_not_amounts(self) -> None:
         pick = {
             "score": 88.6,

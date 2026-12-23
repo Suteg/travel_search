@@ -147,6 +147,7 @@ EXPECTED_TOOLS = [
     "search_dates",
     "search_flex",
     "search_explore",
+    "search_deals",
     "search_hotels",
     "search_hotel_rooms",
     "search_trip",
@@ -164,6 +165,7 @@ EXPECTED_TOOLS = [
     "price_history",
     "watch_price",
     "get_travel_memory",
+    "manage_profile",
     "get_guide",
 ]
 

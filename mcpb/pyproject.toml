@@ -1,6 +1,6 @@
 [project]
 name = "viajante-mcpb"
-version = "1.8.2"
+version = "1.9.0"
 description = "Claude Desktop extension for viajante. The host installs the pinned PyPI release with uv."
 requires-python = ">=3.10"
-dependencies = ["viajante[mcp,browser]==1.8.2"]
+dependencies = ["viajante[mcp,browser]==1.9.0"]

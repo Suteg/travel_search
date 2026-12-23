@@ -7,6 +7,7 @@ from datetime import date, datetime
 from statistics import median
 from typing import Literal, Mapping, Optional, Sequence, Tuple
 
+from viajante.airports import price_per_km, route_distance_km
 from viajante.models_common import (
     _VS_TYPICAL,
     EmptyReason,
@@ -26,7 +27,13 @@ from viajante.models_common import (
     vs_typical,
     vs_typical_pct,
 )
-from viajante.models_flights import FlightOffer, FlightQuery, QueryFailure, StopsCompare
+from viajante.models_flights import (
+    FlightOffer,
+    FlightQuery,
+    QueryFailure,
+    StopsCompare,
+    offer_signals,
+)
 
 DateTripKind = Literal["one-way", "rt"]
 
@@ -396,6 +403,10 @@ class FlexSearchReport:
             )
 
     def to_dict(self) -> Mapping[str, object]:
+        legs = [(self.origin, self.destination)]
+        if self.trip == "rt":
+            legs.append((self.destination, self.origin))
+        distance = route_distance_km(*legs)
         payload: dict[str, object] = {
             "schema_version": self.schema_version,
             "searched_at": _iso_z(self.searched_at),
@@ -415,8 +426,15 @@ class FlexSearchReport:
             "fetch_ms": self.fetch_ms,
             "coverage": self.coverage.to_dict() if self.coverage else None,
             "days": [row.to_dict(self.currency) for row in self.days],
-            "offers": [offer.to_dict(self.currency) for offer in self.offers],
+            "offers": [
+                {
+                    **offer.to_dict(self.currency),
+                    **offer_signals(offer.price, distance, None, self.currency),
+                }
+                for offer in self.offers
+            ],
         }
+        _put_present(payload, "distance_km", distance)
         _put_present(payload, "nights", self.nights)
         if self.return_date is not None:
             payload["return_date"] = self.return_date.isoformat()
@@ -466,7 +484,7 @@ class ExploreDestination:
     def typical_deal(self, currency: str) -> Optional[str]:
         return format_typical_deal(self.vs_typical, self.typical, self.vs_typical_pct, currency)
 
-    def to_dict(self, currency: str) -> Mapping[str, object]:
+    def to_dict(self, currency: str, *, origin: Optional[str] = None) -> Mapping[str, object]:
         payload: dict[str, object] = {
             "iata": self.iata,
             "city": self.city,
@@ -483,6 +501,10 @@ class ExploreDestination:
         _put_truthy(payload, "origin_airport", self.origin_airport)
         _put_present(payload, "empty_reason", self.empty_reason)
         _put_truthy(payload, "shopped_date", self.shopped_date)
+        start = self.origin_airport or origin
+        distance = route_distance_km((start, self.iata)) if start else None
+        _put_present(payload, "distance_km", distance)
+        _put_present(payload, "price_per_km", price_per_km(self.price, distance))
         payload.update(_typical_json(self.typical, self.vs_typical, self.vs_typical_pct, currency))
         return payload
 
@@ -569,7 +591,9 @@ class ExploreReport:
             "fetch_backend": self.fetch_backend,
             "fetch_ms": self.fetch_ms,
             "coverage": self.coverage.to_dict() if self.coverage else None,
-            "destinations": [row.to_dict(self.currency) for row in self.destinations],
+            "destinations": [
+                row.to_dict(self.currency, origin=self.origin) for row in self.destinations
+            ],
         }
         _put_truthy(payload, "google_flights_url", self.google_flights_url)
         if self.error is not None:

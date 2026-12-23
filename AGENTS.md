@@ -34,14 +34,15 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 
 - CLI (`viajante <cmd> --help`): `flights` (`--split-tickets`), `dates`, `flex`,
   `explore`, `airports`, `hotels`, `hotel-rooms`, `trip`, `hidden-city`,
-  `awards`, `points`, `recheck-offer`, `history`, `watch`, `bench`, `feedback`.
+  `awards`, `points`, `recheck-offer`, `history`, `watch`, `deals`, `profile`, `bench`, `feedback`.
 - MCP (stdio, or opt-in loopback Streamable HTTP): `search_flights`,
   `search_dates`, `search_flex`, `search_trip`, `search_explore`,
   `lookup_airports`, `search_hotels`, `search_hotel_rooms`, `get_hotel_details`,
   `search_split_tickets`, `search_hidden_city`, `compare_awards`,
   `lookup_transfers`, `validate_itinerary`, `recheck_offer`, `plan_stay_blocks`,
   `split_stay_costs`, `verify_answer`, `price_history`, `watch_price`,
-  `combine_flights`, `get_travel_memory`, `get_runtime_info`, `get_guide`. Signatures: `src/viajante/mcp_handlers.py` (derived into the client schema by `mcp_server.py`).
+  `combine_flights`, `get_travel_memory`, `search_deals`, `manage_profile`,
+  `get_runtime_info`, `get_guide`. Signatures: `src/viajante/mcp_handlers.py` (derived into the client schema by `mcp_server.py`).
 - Library: `get_flights` (a route spec or trip objects; turning prose into a
   route is the caller's job), the `search_*` functions, `get_hotel_details`, and
   `validate_itinerary`.
@@ -236,12 +237,26 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - A series is one query key in one currency. Series are never merged or converted,
   and one observation is no trend. Never forecast or estimate a missing day.
 - `watch_price` runs only when called: no scheduler, no notification. A proxy is
-  never stored. `watch_price` is the one tool here that writes.
+  never stored. `watch_price` writes the watch and its observation.
 - Every watch run bypasses the MCP replay cache for a fresh search, under the
   one-search lock and provider cooldown. Only a successful priced search records
   an observation; repeated calls are separate provider requests.
 - Only a missing log is an empty log. Any other read error stops an append or
   `--clear` and is reported.
+
+## Deals from home
+
+- `profile.json` is read by `deals` / `search_deals` only. Never let it change another
+  command's origin, currency or filters.
+- A feed is untrusted: only airport codes and dates leave `feeds.py`. Never report a feed's
+  price, and never add a provider's private endpoint as a source.
+- A deal is a fare a fresh search returned. An unverified Explore fare says
+  `verified: false` and never enters `seen-deals.json`. `dry_run`, a failed check and an
+  unreadable file leave that file unchanged.
+- An anomaly field compares with a returned or recorded price. Without one it is null and
+  a filter on it drops the fare. No "error fare" label.
+- `query_budget` bounds Explore pricing plus live checks. A block sends no check.
+- No scheduler, no notification sender.
 
 ## Stay arithmetic and temporal evidence
 

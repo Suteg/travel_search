@@ -84,6 +84,7 @@ jobs:
                           "search_dates",
                           "search_flex",
                           "search_explore",
+                          "search_deals",
                           "search_hotels",
                           "search_hotel_rooms",
                           "get_hotel_details",
@@ -102,13 +103,14 @@ jobs:
                           "watch_price",
                           "combine_flights",
                           "get_travel_memory",
+                          "manage_profile",
                           "get_runtime_info",
                           "get_guide",
                       }
                       assert names == expected, names ^ expected
                       for tool in tools.tools:
                           assert tool.title and tool.annotations, tool.name
-                          writes = tool.name == "watch_price"
+                          writes = tool.name in {"watch_price", "search_deals", "manage_profile"}
                           assert tool.annotations.read_only_hint is not writes, tool.name
                           assert tool.annotations.idempotent_hint is not writes, tool.name
                           assert tool.annotations.destructive_hint is False, tool.name

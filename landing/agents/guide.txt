@@ -21,6 +21,8 @@ Tools (MCP names)
   route such as JFK-LHR:2027-06-15. For a round trip use trip "rt" and ORIGIN-DEST:OUT:BACK.
 - Use search_dates for daily fares in a date range, search_flex to shop the lowest
   priced day around a target date and search_explore for an open destination.
+- When the user gives a home airport and wants low fares, save it with manage_profile and
+  call search_deals. since_last true returns only deals it has not reported yet.
 - search_trip already searches flights and one hotel. For stays alone use search_hotels.
   Name the currency for Google or Booking. Skiplagged quotes USD.
 - Use get_hotel_details with selection_id. Use search_hotel_rooms for direct room rates.

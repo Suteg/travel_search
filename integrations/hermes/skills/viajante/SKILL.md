@@ -34,7 +34,7 @@ Every tool except `lookup_airports` returns `status`, `completeness`, `empty_rea
 
 ## Choose one starting tool
 
-- For fixed dates use `search_flights`. Add `nearby_days` for context while keeping the original offers. For daily prices from start to end use `search_dates`. To shop the lowest priced day within ±N of a date use `search_flex`. Use `search_explore` for an open destination.
+- For fixed dates use `search_flights`. Add `nearby_days` for context while keeping the original offers. For daily prices from start to end use `search_dates`. To shop the lowest priced day within ±N of a date use `search_flex`. Use `search_explore` for an open destination. For low fares from a home airport save it with `manage_profile` and call `search_deals`.
 - `search_trip` already searches flights and a hotel. For a stay alone use `search_hotels`. Keep free cancellation unless the traveller explicitly opts out.
 - With a hotel `selection_id`, use `get_hotel_details`. For direct rates by name and city or Skiplagged ID use `search_hotel_rooms`.
 - Only on request, `search_split_tickets` shops separate tickets. With existing one-way pools from `search_flights` (`incremental=true`), use `combine_flights` with their result IDs. Connections are unprotected.

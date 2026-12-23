@@ -36,6 +36,9 @@ _MONEY_KEYS = frozenset(
         "baggage_buffer",
         "fee",
         "rate_per_person_night",
+        "price_per_km",
+        "below_typical_low_amount",
+        "prior_low",
     }
 )
 # Recommendation score maps reuse "price" as a key for a 0-1 score, not an amount.
@@ -321,11 +324,14 @@ class _Owned:
             if not amounts:
                 return False
             groups = (amounts,)
-        return any(
-            abs(value - owned) <= (max(1.0, owned * 0.005) if owned else 0.0)
-            for group in groups
-            for owned in group
-        )
+        return any(abs(value - owned) <= _tolerance(owned) for group in groups for owned in group)
+
+
+def _tolerance(owned: float) -> float:
+    if owned >= 1:
+        return max(1.0, owned * 0.005)
+    # A sub-unit amount is a price per km; one whole unit of slack would own any small number.
+    return 0.005 if owned else 0.0
 
 
 def owns_amounts(amounts: Iterable[float], currency: str) -> bool:

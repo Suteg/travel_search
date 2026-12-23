@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import date, datetime, timezone
 from typing import Callable, Literal, Optional, Protocol, Sequence, Tuple
 
+from viajante.airports import great_circle_km
 from viajante.booking import (
     BookingBlocked,
     BookingHotelsSource,
@@ -168,16 +169,7 @@ def _normalize_card(card: RawHotelCard) -> Optional[HotelOffer]:
 
 def _distance_km(near: Tuple[float, float], latitude: float, longitude: float) -> float:
     """Straight-line (great-circle) kilometres, to 0.01 km."""
-    return round(_raw_distance_km(near, latitude, longitude), 2)
-
-
-def _raw_distance_km(near: Tuple[float, float], latitude: float, longitude: float) -> float:
-    lat1, lng1, lat2, lng2 = map(math.radians, (near[0], near[1], latitude, longitude))
-    half = (
-        math.sin((lat2 - lat1) / 2) ** 2
-        + math.cos(lat1) * math.cos(lat2) * math.sin((lng2 - lng1) / 2) ** 2
-    )
-    return 2 * 6371.0088 * math.asin(math.sqrt(min(1.0, max(0.0, half))))
+    return round(great_circle_km(near, (latitude, longitude)), 2)
 
 
 def _with_distance(offer: HotelOffer, near: Optional[Tuple[float, float]]) -> HotelOffer:
@@ -220,7 +212,7 @@ def _within_radius(
         return True
     if near is None or offer.latitude is None or offer.longitude is None:
         return False
-    return _raw_distance_km(near, offer.latitude, offer.longitude) <= radius
+    return great_circle_km(near, (offer.latitude, offer.longitude)) <= radius
 
 
 def _is_eligible(offer: HotelOffer, query: HotelQuery) -> bool:
@@ -541,7 +533,7 @@ def _fetch_hotel_query_once(
             sorted(
                 ranked,
                 key=lambda o: (
-                    _raw_distance_km(point, o.latitude, o.longitude)
+                    great_circle_km(point, (o.latitude, o.longitude))
                     if o.latitude is not None and o.longitude is not None
                     else math.inf
                 ),

@@ -64,4 +64,4 @@ Preconditions:
 - One observation is not a trend. `history` with a single row reports no change.
 - The watch and history files live in `$RUN/state` and are deleted by cleanup. Copy them into
   `$RUN/evidence` first if they're part of the proof.
-- `watch_price` is the one MCP tool that writes. Its annotations say `readOnlyHint: false`.
+- `watch_price`, `search_deals` and `manage_profile` are the MCP tools that write. Their annotations say `readOnlyHint: false`.

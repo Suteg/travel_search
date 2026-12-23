@@ -1,7 +1,7 @@
 """Refuse a release whose tag and version pins disagree.
 
-``python scripts/check-release.py v1.8.2`` exits 1 and names every pin that is not
-1.8.2. The publish workflow runs it before anything reaches PyPI, npm, or the MCP
+``python scripts/check-release.py v1.9.0`` exits 1 and names every pin that is not
+1.9.0. The publish workflow runs it before anything reaches PyPI, npm, or the MCP
 Registry, none of which can take a version back.
 """
 
