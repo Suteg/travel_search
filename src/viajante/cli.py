@@ -279,6 +279,21 @@ def _parse_iso_date(value: str, label: str) -> date:
         raise ValueError(f"{label} must be an ISO date (YYYY-MM-DD)") from exc
 
 
+def _parse_child_ages(raw: Optional[str]) -> Tuple[int, ...]:
+    if raw is None:
+        return ()
+    parts = [part.strip() for part in raw.split(",")]
+    try:
+        ages = tuple(int(part) for part in parts if part)
+    except ValueError as exc:
+        raise ValueError(
+            "--child-ages must be comma-separated ages from 0 to 17, e.g. 1,7"
+        ) from exc
+    if not ages or len(ages) != len(parts):
+        raise ValueError("--child-ages must be comma-separated ages from 0 to 17, e.g. 1,7")
+    return ages  # HotelQuery validates the 0-17 range
+
+
 def _build_hotel_queries(args: argparse.Namespace) -> Tuple[HotelQuery, ...]:
     check_in = _parse_iso_date(args.check_in, "check-in")
     check_out = _parse_iso_date(args.check_out, "check-out")
@@ -297,6 +312,7 @@ def _build_hotel_queries(args: argparse.Namespace) -> Tuple[HotelQuery, ...]:
         "check_out": check_out,
         "adults": args.adults,
         "rooms": args.rooms,
+        "child_ages": _parse_child_ages(getattr(args, "child_ages", None)),
         "min_rating": args.min_rating,
         "entire_home": args.entire_home,
     }
@@ -686,7 +702,7 @@ def _add_hotel_filter_flags(parser: argparse.ArgumentParser, *, standalone: bool
                 else "Booking by default. Google uses HTTP. "
             )
             + "Skiplagged is the opt-in "
-            "Skiplagged MCP: USD only, up to 10 adults, no entire-home filter."
+            "Skiplagged MCP: USD only, up to 10 adults, no entire-home filter or children."
         ),
     )
 
@@ -1611,6 +1627,15 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=2,
         help="Number of adults (default 2)",
+    )
+    hotels.add_argument(
+        "--child-ages",
+        default=None,
+        metavar="AGES",
+        help=(
+            "Comma-separated age of each child, 0-17, e.g. 1,7. Google and Booking "
+            "only; occupancy does not guarantee a cot"
+        ),
     )
     hotels.add_argument(
         "--top",

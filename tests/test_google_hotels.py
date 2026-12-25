@@ -20,8 +20,10 @@ from viajante.google_hotels_rpc import (
     parse_hotels_page,
     parse_public_stay,
 )
+from viajante.google_hotels_url import hotel_navigation_params
 from viajante.hotels import _run_search
 from viajante.models import HotelQuery, HotelQuerySuccess, SearchErrorCode
+from viajante.models_hotels import child_party_entry
 
 QUERY = HotelQuery("Prague", date(2026, 12, 4), date(2026, 12, 7))
 
@@ -128,6 +130,80 @@ class HotelsEncodeTests(unittest.TestCase):
             build_hotels_inner(two_rooms, currency="CZK"),
             build_hotels_inner(four_rooms, currency="CZK"),
         )
+
+    def test_child_party_entries_carry_exact_age(self) -> None:
+        self.assertEqual(
+            [child_party_entry(age) for age in (0, 1, 7, 12, 15, 17)],
+            [(2, 0), (2, 1), (2, 7), (2, 12), (2, 15), (2, 17)],
+        )
+        for bad in (-1, 18, True, 1.5, "7"):
+            with self.assertRaises(ValueError):
+                child_party_entry(bad)  # type: ignore[arg-type]
+
+    def test_children_emit_extras_even_with_default_adults_and_room(self) -> None:
+        query = HotelQuery(
+            "Prague", date(2026, 12, 4), date(2026, 12, 7), adults=2, rooms=1, child_ages=(1, 7, 15)
+        )
+        inner = build_hotels_inner(query, currency="EUR")
+        self.assertEqual(inner[1][1], [[[3], [3], [2, 1], [2, 7], [2, 15]], 1])
+        self.assertEqual(inner[1][2][1][5], [3])
+
+    def test_child_ages_validation_and_dict(self) -> None:
+        query = HotelQuery("Prague", date(2026, 12, 4), date(2026, 12, 7), child_ages=[1, 7])
+        self.assertEqual(query.child_ages, (1, 7))
+        self.assertEqual(query.to_dict()["child_ages"], [1, 7])
+        for bad in ((-1,), (18,), (True,), ("7",), "7", 7):
+            with self.assertRaises(ValueError):
+                HotelQuery("Prague", date(2026, 12, 4), date(2026, 12, 7), child_ages=bad)  # type: ignore[arg-type]
+
+    def test_ts_mirrors_child_entries_and_count(self) -> None:
+        import base64
+
+        def fields(data: bytes):
+            out, i = [], 0
+            while i < len(data):
+                tag, shift = 0, 0
+                while True:
+                    tag |= (data[i] & 0x7F) << shift
+                    i += 1
+                    shift += 7
+                    if not data[i - 1] & 0x80:
+                        break
+                number, wire = tag >> 3, tag & 7
+                if wire == 0:
+                    value, shift = 0, 0
+                    while True:
+                        value |= (data[i] & 0x7F) << shift
+                        i += 1
+                        shift += 7
+                        if not data[i - 1] & 0x80:
+                            break
+                    out.append((number, value))
+                else:
+                    length, shift = 0, 0
+                    while True:
+                        length |= (data[i] & 0x7F) << shift
+                        i += 1
+                        shift += 7
+                        if not data[i - 1] & 0x80:
+                            break
+                    out.append((number, data[i : i + length]))
+                    i += length
+            return out
+
+        query = HotelQuery(
+            "Prague", date(2026, 12, 4), date(2026, 12, 7), adults=2, child_ages=(1, 7)
+        )
+        params = parse_qs(hotel_navigation_params(query, currency="EUR", html_lang="en"))
+        ts = base64.urlsafe_b64decode(params["ts"][0] + "=" * (-len(params["ts"][0]) % 4))
+        context = fields(ts)
+        party = fields(next(v for n, v in context if n == 2))
+        entries = [fields(v) for n, v in party if n == 1]
+        self.assertEqual(entries, [[(1, 3)], [(1, 3)], [(1, 2), (2, 1)], [(1, 2), (2, 7)]])
+        self.assertIn((2, 1), party)  # rooms
+        stay = fields(next(v for n, v in context if n == 3))
+        inner = fields(next(v for n, v in stay if n == 2))
+        self.assertEqual(fields(next(v for n, v in inner if n == 6)), [(2, 2)])
 
     def test_request_url_is_batchexecute_with_named_currency(self) -> None:
         url, body = build_hotels_request(QUERY, currency="CZK")
@@ -338,7 +414,9 @@ class _TransportDownClient:
 class PublicStayTests(unittest.TestCase):
     def page(self, query, *, currency="EUR", change=None):
         params = build_hotels_inner(query, currency=currency)[1]
-        params[1] = [[[3]] * query.adults, query.rooms]
+        from viajante.google_hotels_rpc import party_entries
+
+        params[1] = [party_entries(query), query.rooms]
         record = _hotel_record()
         record[6][2].extend([None] * 5 + [currency])
         if change:
@@ -369,6 +447,26 @@ class PublicStayTests(unittest.TestCase):
             bad = self.page(party, change=(index, value))
             with self.assertRaises(HotelsParseMiss):
                 parse_public_stay(bad, party, "EUR")
+
+    def test_echo_checks_children_and_child_count(self):
+        from dataclasses import replace
+
+        party = replace(QUERY, child_ages=(1, 7))
+        html = self.page(party)
+        self.assertEqual(len(parse_public_stay(html, party, "EUR").cards), 1)
+        for changed in (
+            QUERY,
+            replace(party, child_ages=(7,)),
+            replace(party, child_ages=(1, 9)),  # exact ages are echoed, so 9 is not 7
+        ):
+            with self.assertRaises(HotelsParseMiss):
+                parse_public_stay(html, changed, "EUR")
+        # A page echoing the party but not the child count in the dates slot drifts.
+        data = json.loads(html.split("data:", 1)[1].rsplit("});", 1)[0])
+        data[1][0][2][1][5] = [0]
+        bad = "<script>AF_initDataCallback({key:'ds:0',data:" + json.dumps(data) + "});</script>"
+        with self.assertRaises(HotelsParseMiss):
+            parse_public_stay(bad, party, "EUR")
 
     def test_hyphens_can_be_spaces_but_a_different_place_is_not_an_echo(self):
         from dataclasses import replace
@@ -743,6 +841,12 @@ class GoogleAppliedFiltersTests(unittest.TestCase):
         self.assertIn("hl=en", applied.url)
         self.assertIn("curr=CZK", applied.url)
         self.assertIn("travel/search", applied.url)
+
+    def test_child_ages_chip(self) -> None:
+        from dataclasses import replace
+
+        applied = build_applied_filters(replace(QUERY, child_ages=(1, 7)), currency="EUR")
+        self.assertIn("child_ages=1,7", applied.chips)
 
     def test_entire_home_chip(self) -> None:
         query = HotelQuery("Prague", date(2026, 12, 4), date(2026, 12, 7), entire_home=True)

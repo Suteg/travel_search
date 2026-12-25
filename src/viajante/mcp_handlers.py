@@ -881,6 +881,7 @@ def _hotel_queries(
     *,
     adults: int,
     rooms: int,
+    child_ages: Optional[Sequence[int]] = None,
     min_rating: Optional[float],
     entire_home: bool,
     free_cancellation: bool,
@@ -899,7 +900,7 @@ def _hotel_queries(
         specs = stays
     queries = []
     for index, spec in enumerate(specs):
-        unknown = set(spec) - {"location", "check_in", "check_out", "adults", "rooms"}
+        unknown = set(spec) - {"location", "check_in", "check_out", "adults", "rooms", "child_ages"}
         if unknown:
             raise ValueError(f"stay {index + 1}: unknown keys {sorted(unknown)}")
         place, start, end = spec.get("location"), spec.get("check_in"), spec.get("check_out")
@@ -913,6 +914,11 @@ def _hotel_queries(
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"stay {index + 1}: {name} must be an integer")
             party[name] = value
+        ages = spec.get("child_ages", child_ages)
+        if ages is None:
+            ages = ()
+        if isinstance(ages, (str, bytes)) or not isinstance(ages, Sequence):
+            raise ValueError(f"stay {index + 1}: child_ages must be a list of ages from 0 to 17")
         queries.append(
             HotelQuery(
                 place,
@@ -920,6 +926,7 @@ def _hotel_queries(
                 date.fromisoformat(end),
                 adults=party["adults"],
                 rooms=party["rooms"],
+                child_ages=tuple(ages),
                 min_rating=min_rating,
                 entire_home=entire_home,
                 free_cancellation=free_cancellation,
@@ -945,6 +952,7 @@ def search_hotels_tool(
     *,
     adults: int = 2,
     rooms: int = 1,
+    child_ages: Optional[Sequence[int]] = None,
     top: int = DEFAULT_TOP,
     min_rating: Optional[float] = None,
     entire_home: bool = False,
@@ -969,6 +977,7 @@ def search_hotels_tool(
         stays,
         adults=adults,
         rooms=rooms,
+        child_ages=child_ages,
         min_rating=min_rating,
         entire_home=entire_home,
         free_cancellation=free_cancellation,

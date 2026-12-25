@@ -29,6 +29,7 @@ _HINTS = {
     "exclude_basic_economy": "Unsupported. Report if requested.",
     "max_distance_km": "Requires near. Straight-line distance.",
     "min_rating": "Google 0–5, Booking 0–10.",
+    "child_ages": "Age of each child, 0-17. Google/Booking only; no cot guarantee.",
     "free_cancellation": "Disable only on explicit request.",
     "selection_id": "From a returned hotel offer, not provider_id.",
     "room_rates": "True adds a separate live USD quote.",
@@ -134,6 +135,11 @@ def _nested(name: str, props: dict) -> None:
         props["top"]["maximum"] = combinations.MAX_TOP
     elif name == "search_hotels":
         place = _fields(string="location check_in check_out", integer="adults rooms")
+        place["child_ages"] = {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 17},
+            "description": "Age of each child, 0-17. Defaults to top-level child_ages.",
+        }
         _value(props["stays"]).update(
             minItems=1,
             maxItems=MAX_HOTEL_STAYS,
@@ -227,6 +233,8 @@ def describe_input(name: str, schema: dict) -> dict:
             value["format"] = "date"
         if field in {"top", "rooms", "adults", "nights", "days", "carry_on", "hotel_id"}:
             value["minimum"] = 1
+        if field == "child_ages":
+            value["items"] = {"type": "integer", "minimum": 0, "maximum": 17}
         if field in {"min_connection_hours", "min_connection_minutes", "max_connection_minutes"}:
             value["minimum"] = 0
         if field in {"max_duration", "min_layover", "max_layover"}:

@@ -39,6 +39,19 @@ class LodgingKind(str, Enum):
     UNKNOWN = "unknown"
 
 
+def child_party_entry(age: int) -> Tuple[int, int]:
+    """Google Hotels party entry for a child: [2, exact age], beside [3] per adult.
+
+    Live echo checks (Haapsalu, 2026-12-25) confirmed [2, age] for ages 0, 1, 7
+    and 15, and that [0, 1] / [13, 17] bucket-shaped entries are dropped by
+    Google instead of echoed. The [2, 12] in captured stays requests is a
+    12-year-old, not an age bucket.
+    """
+    if isinstance(age, bool) or not isinstance(age, int) or not 0 <= age <= 17:
+        raise ValueError("child ages must be integers from 0 to 17")
+    return (2, age)
+
+
 @dataclass(frozen=True)
 class HotelQuery:
     location: str
@@ -46,6 +59,7 @@ class HotelQuery:
     check_out: date
     adults: int = 2
     rooms: int = 1
+    child_ages: Tuple[int, ...] = ()
     min_rating: Optional[float] = None
     entire_home: bool = False
     free_cancellation: bool = True
@@ -60,6 +74,14 @@ class HotelQuery:
             raise ValueError("adults must be positive")
         if self.rooms <= 0:
             raise ValueError("rooms must be positive")
+        if isinstance(self.child_ages, (str, bytes)) or not isinstance(
+            self.child_ages, (tuple, list)
+        ):
+            raise ValueError("child_ages must be a sequence of ages from 0 to 17")
+        child_ages = tuple(self.child_ages)
+        for age in child_ages:
+            child_party_entry(age)  # validates type and range
+        object.__setattr__(self, "child_ages", child_ages)
         if self.min_rating is not None and not 0.0 <= self.min_rating <= 10.0:
             raise ValueError("min_rating must be between 0.0 and 10.0")
         object.__setattr__(self, "location", location)
@@ -75,6 +97,7 @@ class HotelQuery:
             "check_out": self.check_out.isoformat(),
             "adults": self.adults,
             "rooms": self.rooms,
+            "child_ages": list(self.child_ages),
             "min_rating": self.min_rating,
             "entire_home": self.entire_home,
             "free_cancellation": self.free_cancellation,

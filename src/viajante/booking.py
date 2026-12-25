@@ -141,19 +141,31 @@ def build_applied_filters(
     if query.entire_home:
         chips.extend(("privacy_type=3", "ht_id=201"))
 
-    params = {
-        "ss": query.location,
-        "checkin": query.check_in.isoformat(),
-        "checkout": query.check_out.isoformat(),
-        "group_adults": str(query.adults),
-        "no_rooms": str(query.rooms),
-        "group_children": "0",
-        "selected_currency": currency,
-        "lang": html_lang,
-        "order": "price",
-    }
+    # Booking prices children by age: group_children is the count and each
+    # child needs its own repeated age parameter (0-17).
+    params: list[tuple[str, str]] = [
+        ("ss", query.location),
+        ("checkin", query.check_in.isoformat()),
+        ("checkout", query.check_out.isoformat()),
+        ("group_adults", str(query.adults)),
+        ("no_rooms", str(query.rooms)),
+        ("group_children", str(len(query.child_ages))),
+    ]
+    params.extend(("age", str(age)) for age in query.child_ages)
+    params.extend(
+        [
+            ("selected_currency", currency),
+            ("lang", html_lang),
+            ("order", "price"),
+        ]
+    )
     if chips:
-        params["nflt"] = ";".join(chips)
+        params.append(("nflt", ";".join(chips)))
+    if query.child_ages:
+        # Applied occupancy, reported beside the nflt filter chips above; the
+        # ages themselves ride in the URL parameters, not in nflt.
+        chips.append(f"group_children={len(query.child_ages)}")
+        chips.extend(f"age={age}" for age in query.child_ages)
     return AppliedHotelFilters(
         chips=tuple(chips),
         url=f"{BOOKING_SEARCH_URL}?{urlencode(params)}",

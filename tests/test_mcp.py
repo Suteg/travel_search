@@ -722,6 +722,25 @@ class McpHandlerTests(unittest.TestCase):
         self.assertEqual([q.adults for q in queries], [4, 3])
         self.assertEqual([q.check_in.isoformat() for q in queries], [FUTURE, FUTURE_OUT])
 
+    def test_search_hotels_child_ages_top_level_and_per_stay(self) -> None:
+        fake = _report(provider="google-hotels", queries=[])
+        stays = [
+            {"location": "Prague", "check_in": FUTURE, "check_out": FUTURE_OUT, "child_ages": [7]},
+            {"location": "Prague", "check_in": FUTURE_OUT, "check_out": FUTURE_END},
+        ]
+        with patch("viajante.mcp_handlers.search_hotels", return_value=fake) as search:
+            search_hotels_tool(stays=stays, child_ages=[1], currency="EUR")
+        queries = search.call_args.args[0]
+        self.assertEqual([q.child_ages for q in queries], [(7,), (1,)])
+        with patch("viajante.mcp_handlers.search_hotels") as search:
+            with self.assertRaises(ValueError):
+                search_hotels_tool("Prague", FUTURE, FUTURE_OUT, child_ages=[18], currency="EUR")
+            with self.assertRaises(ValueError):
+                search_hotels_tool(
+                    "Prague", FUTURE, FUTURE_OUT, child_ages=[1], source="skiplagged"
+                )
+        search.assert_not_called()
+
     def test_search_hotels_stays_rejects_mixed_empty_and_oversized(self) -> None:
         stay = {"location": "Prague", "check_in": FUTURE, "check_out": FUTURE_OUT}
         cases = {

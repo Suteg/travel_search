@@ -60,6 +60,8 @@ def build_applied_filters(
         chips.append("free_cancellation=1")
     if query.entire_home:
         chips.append("property_type=vacation_rentals")
+    if query.child_ages:
+        chips.append("child_ages=" + ",".join(str(age) for age in query.child_ages))
     params = hotel_navigation_params(query, currency=currency, html_lang=html_lang)
     return AppliedHotelFilters(
         chips=tuple(chips), url=f"{HOTELS_SEARCH_URL}?{params}", url_context="stay"
@@ -115,7 +117,13 @@ class GoogleHotelsSource:
         client = self._ensure_client()
         # A price-sorted page alone omits many properties relevant to local filters.
         sorts: list[Optional[int]] = [SORT_LOWEST_PRICE]
-        if self._widen or query.min_rating is not None or query.adults > 2 or query.rooms > 1:
+        if (
+            self._widen
+            or query.min_rating is not None
+            or query.adults > 2
+            or query.rooms > 1
+            or query.child_ages
+        ):
             sorts.append(SORT_RELEVANCE)
         posts: list[SweepPost] = []
         urls: list[str] = []

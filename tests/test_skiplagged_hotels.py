@@ -214,6 +214,15 @@ class SkiplaggedCapturedSearchTests(unittest.TestCase):
 
 
 class SkiplaggedAppliedFilterTests(unittest.TestCase):
+    def test_children_are_rejected_not_dropped(self) -> None:
+        from dataclasses import replace
+
+        query = replace(QUERY, child_ages=(1,))
+        applied = build_applied_filters(query, currency="USD")
+        self.assertIn("child_ages", applied.not_applied)
+        with self.assertRaisesRegex(ValueError, "child_ages is not supported"):
+            search_hotels([query], source="skiplagged", currency="USD")
+
     def test_free_cancellation_is_stamped_not_applied(self) -> None:
         applied = build_applied_filters(QUERY, currency="USD")
         self.assertEqual(applied.not_applied, ("free_cancellation",))

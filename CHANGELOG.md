@@ -9,6 +9,13 @@ history up to commit 6ee0fb7.
 
 ## [Unreleased]
 
+### Added
+
+- Hotel searches take children by age: `hotels --child-ages 1,7` and MCP
+  `search_hotels` `child_ages` (top level or per stay). Google Hotels and
+  Booking.com price the named party; Skiplagged rejects children instead of
+  dropping them. Occupancy does not guarantee a cot.
+
 ## [1.9.0] - 2026-12-23
 
 ### Added

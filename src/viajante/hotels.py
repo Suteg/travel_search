@@ -481,6 +481,11 @@ def validate_hotel_search_args(queries: Sequence[HotelQuery], *, top: int, sourc
             validate_search_party(query.adults, query.rooms)
             if query.entire_home:
                 raise ValueError("entire_home is not supported with source skiplagged")
+            if query.child_ages:
+                raise ValueError(
+                    "child_ages is not supported with source skiplagged; "
+                    "use source google or booking for a party with children"
+                )
     today = date.today()
     for query in queries:
         if query.check_in < today:

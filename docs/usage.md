@@ -632,6 +632,11 @@ if `new_deals` is not empty."
 
 Standalone hotel searches require `--currency`. Prices cover the entire stay.
 The defaults are two adults, one room, and free cancellation required.
+Children travel by age: `--child-ages 1,7` (CLI) or `child_ages: [1, 7]` (MCP
+`search_hotels`, top level or per stay) names each child aged 0-17. Google
+Hotels and Booking.com price that party; Skiplagged rejects children rather
+than dropping them. Occupancy never guarantees a cot or an extra bed, and
+`priced_adults` still counts adults only.
 
 For Google Hotels, which uses HTTP:
 
@@ -654,7 +659,7 @@ use a 0–5 scale; Booking.com ratings use 0–10, so choose the threshold for y
 source. Google Hotels HTTP retries with the same 3 attempts and 8 s backoff as Booking. Booking waits up to 25 seconds for cards or a known empty state after navigation and overlays.
 A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop. Non-property titles such as `closed`
 and cards tagged only as restaurants are dropped. Google returns a shortlist. A named point, a rating threshold, more than two adults,
-multiple rooms or `--top` above 18 adds a relevance page alongside the price page.
+multiple rooms, children or `--top` above 18 adds a relevance page alongside the price page.
 The two pages can overlap. Use `--near LAT,LNG --sort distance` (MCP `near` and
 `sort="distance"`) to rank before truncation, with unknown distances last.
 The default order remains price. A distance cap excludes unknown coordinates.
@@ -684,7 +689,7 @@ room/capacity fields require unit evidence. Known priced-party mismatches and
 insufficient single-unit capacity are excluded; unknown occupancy remains
 unverified. Check finalist room rates, sleeping layout, total and cancellation.
 
-Google entity and search URLs reproduce dates, adults, rooms and currency.
+Google entity and search URLs reproduce dates, adults, rooms, child ages and currency.
 `link_context` and `applied.url_context` state whether a link identifies a
 stay, property, location or none. A stay context does not guarantee the quoted
 price or availability. `verify_answer` checks provenance, not link reachability.
@@ -695,7 +700,7 @@ price or availability. `verify_answer` checks provenance, not link reachability.
 `currency_mismatch`, and nothing converts. It takes at most 10 adults and 9 rooms per search (hidden-city flights:
 at most 9 adults). The stay total and review score come from the reply's table: the structured `price` is a nightly
 rate and is never shown as a total. It has no
-`--entire-home`, and its search cards carry no cancellation terms, so the output says so. It matches the city
+`--entire-home` and takes no children (`--child-ages` is rejected), and its search cards carry no cancellation terms, so the output says so. It matches the city
 loosely. An unmatched city or a conflicting city heading or slug returns `rejected`.
 On success, `resolved_place` names the provider search area. This does not establish that each
 property is inside it. Its rows are never mixed with Google or Booking rows.

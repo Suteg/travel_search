@@ -1770,6 +1770,45 @@ class HotelCliTests(unittest.TestCase):
                     self.assertEqual(main(argv), 1)
                     search.assert_not_called()
 
+    def test_child_ages_forward_and_validate(self) -> None:
+        report = _sample_hotel_report(offers=(_sample_hotel_offer(),))
+        with patch("viajante.cli.search_hotels", return_value=report) as search:
+            with redirect_stdout(io.StringIO()):
+                code = main(
+                    [
+                        "hotels",
+                        "Prague",
+                        "2026-12-04",
+                        "2026-12-07",
+                        "--currency",
+                        "EUR",
+                        "--source",
+                        "google",
+                        "--child-ages",
+                        "1,7",
+                    ]
+                )
+        self.assertEqual(code, 0)
+        self.assertEqual(search.call_args.args[0][0].child_ages, (1, 7))
+        for bad in ("18", "x", "1,,7", ""):
+            with patch("viajante.cli.search_hotels") as search:
+                self.assertEqual(
+                    main(
+                        [
+                            "hotels",
+                            "Prague",
+                            "2026-12-04",
+                            "2026-12-07",
+                            "--currency",
+                            "EUR",
+                            "--child-ages",
+                            bad,
+                        ]
+                    ),
+                    1,
+                )
+                search.assert_not_called()
+
     def test_entire_home_help_is_strict_filter_wording(self) -> None:
         buffer = io.StringIO()
         with patch("sys.stdout", buffer):

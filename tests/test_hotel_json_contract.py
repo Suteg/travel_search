@@ -40,6 +40,7 @@ QUERY_KEYS = {
     "check_out",
     "adults",
     "rooms",
+    "child_ages",
     "min_rating",
     "entire_home",
     "free_cancellation",

@@ -210,6 +210,14 @@ class AppliedFiltersTests(unittest.TestCase):
             },
         )
 
+    def test_children_send_count_and_repeated_age_params(self) -> None:
+        applied = build_applied_filters(query(child_ages=(1, 7)), currency="EUR")
+        params = parse_qs(urlparse(applied.url).query)
+        self.assertEqual(params["group_children"], ["2"])
+        self.assertEqual(params["age"], ["1", "7"])
+        self.assertEqual(params["nflt"], ["fc=2"])  # ages are occupancy, not an nflt chip
+        self.assertEqual(applied.chips, ("fc=2", "group_children=2", "age=1", "age=7"))
+
     def test_non_refundable_opt_in_has_no_filter_chip(self) -> None:
         applied = build_applied_filters(query(free_cancellation=False), currency="EUR")
 

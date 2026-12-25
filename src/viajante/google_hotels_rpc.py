@@ -11,6 +11,7 @@ from viajante.google_flights_page import callback_data, page_tree
 from viajante.google_flights_rpc import first_wrb_data
 from viajante.google_hotels_url import hotel_search_text
 from viajante.models import FETCH_LANGUAGE, HotelPage, HotelQuery, RawHotelCard
+from viajante.models_hotels import child_party_entry
 
 HOTELS_RPC_URL = "https://www.google.com/_/TravelFrontendUi/data/batchexecute"
 HOTELS_RPC_ID = "AtySUc"
@@ -75,7 +76,9 @@ def build_hotels_inner(
         None,
         None,
         None,
-        [None, 0],
+        # Echoed as [child_count] when children travel; the childless [None, 0]
+        # is the long-standing request shape and stays byte-identical.
+        [len(query.child_ages)] if query.child_ages else [None, 0],
     ]
     extras = _occupancy_extras(query)
     filter_details = [
@@ -98,11 +101,17 @@ def build_hotels_inner(
     return [f"{query.location} hotels", search_params, list(_REQUEST_META)]
 
 
+def party_entries(query: HotelQuery) -> list[list[int]]:
+    """Occupancy entries: [3] per adult, then [2, exact age] per child."""
+    return [[3]] * query.adults + [list(child_party_entry(age)) for age in query.child_ages]
+
+
 def _occupancy_extras(query: HotelQuery) -> Any:
-    # Google default occupancy is 2 adults / 1 room. Anything else must be sent.
-    if query.adults == 2 and query.rooms == 1:
+    # Google default occupancy is 2 adults / 1 room / no children. Anything else
+    # must be sent, including children alongside the default adults and room.
+    if query.adults == 2 and query.rooms == 1 and not query.child_ages:
         return None
-    return [[[3]] * query.adults, query.rooms]
+    return [party_entries(query), query.rooms]
 
 
 def _rpc_params(html_lang: str, currency: str) -> dict[str, str]:
@@ -165,8 +174,9 @@ def parse_public_stay(html: str, query: HotelQuery, currency: str) -> HotelPage:
             isinstance(name, str)
             and _search_words(name) == _search_words(hotel_search_text(query))
             and params[0] == expected[0]
-            and params[1] == [[[3]] * query.adults, query.rooms]
+            and params[1] == [party_entries(query), query.rooms]
             and params[2][1][1] == dates
+            and (not query.child_ages or params[2][1][5] == [len(query.child_ages)])
             and filters[6] == currency
             and filters[3] == expected[4][0][3]
         ):

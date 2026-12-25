@@ -11,6 +11,7 @@ from datetime import date
 from urllib.parse import urlencode
 
 from viajante.models import HotelQuery
+from viajante.models_hotels import child_party_entry
 from viajante.tfs import _len_delim, _string, _varint_field
 
 
@@ -29,9 +30,17 @@ def hotel_navigation_params(
     query: HotelQuery, *, currency: str, html_lang: str, sort: int | None = None
 ) -> str:
     """Encode the searched stay, party and rooms using Google's owned fields."""
-    # When omitted Google sometimes echoes two adults and zero rooms.
+    # When omitted Google sometimes echoes two adults and zero rooms. A child
+    # mirrors the RPC entry [2, exact age]: field 1 is 2, field 2 the age.
+    children = b"".join(
+        _len_delim(1, _varint_field(1, kind) + _varint_field(2, age))
+        for kind, age in (child_party_entry(age) for age in query.child_ages)
+    )
     party = _len_delim(
-        2, _len_delim(1, _varint_field(1, 3)) * query.adults + _varint_field(2, query.rooms)
+        2,
+        _len_delim(1, _varint_field(1, 3)) * query.adults
+        + children
+        + _varint_field(2, query.rooms),
     )
     dates = (
         _len_delim(1, _date(query.check_in))
@@ -49,7 +58,10 @@ def hotel_navigation_params(
         + _len_delim(
             3,
             _len_delim(1, _len_delim(3, b""))
-            + _len_delim(2, _len_delim(2, dates) + _len_delim(6, _varint_field(2, 0))),
+            + _len_delim(
+                2,
+                _len_delim(2, dates) + _len_delim(6, _varint_field(2, len(query.child_ages))),
+            ),
         )
         + _len_delim(5, _len_delim(1, filters) + _len_delim(3, b""))
     )
