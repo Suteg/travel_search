@@ -88,7 +88,7 @@ from viajante.quote import resolve_baggage_buffer, resolve_trips_currency
 from viajante.ratelimit import NOT_SENT
 from viajante.storage import default_state_dir
 
-FetchMode = Literal["auto", "sweep", "detail"]
+FetchMode = Literal["auto", "sweep", "detail", "browser"]
 
 
 EXCLUDE_BASIC_REFUSAL = (
@@ -98,7 +98,8 @@ EXCLUDE_BASIC_REFUSAL = (
 )
 ECHO_ONLY_DETAIL_REFUSAL = (
     "less_emissions and hide_separate_tickets run only on the public page "
-    "(fetch 'auto' or 'sweep'); fetch 'detail' cannot apply them, and they have no "
+    "(fetch 'auto' or 'sweep'); fetch 'detail'/'browser' cannot apply them, "
+    "and they have no "
     "local check."
 )
 ECHO_ONLY_TRIP_REFUSAL = (
@@ -111,7 +112,7 @@ def _overlay_provider_options(
     trips: Sequence[Trip],
     filters: OfferFilters,
     *,
-    planned: Literal["sweep", "detail"],
+    planned: Literal["sweep", "detail", "browser"],
     less_emissions: bool,
     hide_separate_tickets: bool,
 ) -> tuple[Trip, ...]:
@@ -122,11 +123,11 @@ def _overlay_provider_options(
     anywhere the page cannot echo them.
     """
     echo_only = less_emissions or hide_separate_tickets
-    if echo_only and planned == "detail":
+    if echo_only and planned in ("detail", "browser"):
         raise ValueError(ECHO_ONLY_DETAIL_REFUSAL)
     if echo_only and not all(isinstance(trip, FlightQuery) for trip in trips):
         raise ValueError(ECHO_ONLY_TRIP_REFUSAL)
-    if planned == "detail":
+    if planned in ("detail", "browser"):
         return tuple(trips)
     return tuple(
         replace(
@@ -144,12 +145,12 @@ def _overlay_provider_options(
     )
 
 
-def resolve_fetch_mode(fetch: FetchMode) -> Literal["sweep", "detail"]:
-    if fetch == "detail":
-        return "detail"
+def resolve_fetch_mode(fetch: FetchMode) -> Literal["sweep", "detail", "browser"]:
+    if fetch in ("detail", "browser"):
+        return fetch
     if fetch in ("auto", "sweep"):
         return "sweep"
-    raise ValueError("fetch must be 'auto', 'sweep', or 'detail'")
+    raise ValueError("fetch must be 'auto', 'sweep', 'detail', or 'browser'")
 
 
 @dataclass(frozen=True)
@@ -158,7 +159,7 @@ class PreparedFlightSearch:
     currency: str
     baggage_buffer: int
     country: Optional[str]
-    backend: Literal["sweep", "detail"]
+    backend: Literal["sweep", "detail", "browser"]
 
 
 def prepare_flight_search(
@@ -656,8 +657,8 @@ def validate_flight_search_args(
     parsed_exclude = parse_code_list(exclude_airports, role="exclude-airports")
     parsed_include = parse_code_list(include_airports, role="include-airports")
     validate_sort(sort)
-    if fetch not in ("auto", "sweep", "detail"):
-        raise ValueError("fetch must be 'auto', 'sweep', or 'detail'")
+    if fetch not in ("auto", "sweep", "detail", "browser"):
+        raise ValueError("fetch must be 'auto', 'sweep', 'detail', or 'browser'")
     validate_nearby_days(nearby_days)
     return filters, parsed_exclude, parsed_include
 
@@ -835,7 +836,11 @@ def search_flights(
         backoff = _zero_backoff
     else:
         source = GoogleFlightsSource(
-            default_state_dir(), currency=currency, country=country, proxy=proxy
+            default_state_dir(),
+            currency=currency,
+            country=country,
+            proxy=proxy,
+            browser_json=planned == "browser",
         )
         delay = inter_query_delay_seconds
         backoff = retry_backoff_seconds
@@ -886,7 +891,7 @@ def search_flights(
             client: _FlightSource = source
             if (
                 nearby_days
-                and fetch_backend == "detail"
+                and fetch_backend in ("detail", "browser")
                 and _wants_nearby_grid(report, nearby_days)
             ):
                 grid_client = GoogleFlightsHttpSource(

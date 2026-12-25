@@ -1001,7 +1001,7 @@ class NearbyDates:
 
 QueryResult = Union[QuerySuccess, QueryFailure]
 
-FetchBackend = Literal["sweep", "detail"]
+FetchBackend = Literal["sweep", "detail", "browser"]
 
 
 def _query_coverage(results: Sequence[QueryResult]) -> SearchCoverage:

@@ -1517,8 +1517,9 @@ class FetchModeTests(unittest.TestCase):
 
     def test_detail_is_explicit_only(self) -> None:
         self.assertEqual(resolve_fetch_mode("detail"), "detail")
+        self.assertEqual(resolve_fetch_mode("browser"), "browser")
         with self.assertRaises(ValueError):
-            resolve_fetch_mode("browser")  # type: ignore[arg-type]
+            resolve_fetch_mode("bogus")  # type: ignore[arg-type]
 
 
 class CarrierShoppingOverlayTests(unittest.TestCase):

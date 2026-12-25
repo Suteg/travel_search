@@ -96,8 +96,12 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 ## Flights
 
 - `auto` and `sweep` read Google's public results page over the shared Chrome-TLS
-  HTTP/2 client. `auto` never selects browser detail. `detail` uses Playwright
-  (`viajante[browser]`) and is explicit only.
+  HTTP/2 client. `auto` never selects a browser mode. `detail` and `browser` use
+  Playwright (`viajante[browser]`) and are explicit only. `browser` launches
+  Chromium first and reads the board's `ds:1` JSON (balanced extraction, never
+  executed), pairing JSON rows with DOM rows by owned identity for clicking;
+  round trips click at most eight outbound rows, then read return options, and
+  the return board's package total is the price. DOM parsing is its fallback.
 - A public page that parses some itinerary cards and skips others keeps the parsed
   rows and stamps that query's `page_errors` with `cards_unparsed` (`seen` and
   `parsed` in diagnostics). The envelope is `completeness: partial` and

@@ -36,8 +36,12 @@ from viajante.google_flights import (
     build_search_url,
     looks_blocked,
 )
+from viajante.google_flights_page import ds1_error_frame_status, parse_shopping_page
 from viajante.google_flights_rpc import (
+    CompactParseMiss,
+    EmptyShoppingResults,
     RawFlightCard,
+    ShoppingErrorFrame,
     raw_rpc_error_status,
 )
 from viajante.models import (
@@ -445,7 +449,11 @@ class GoogleFlightsSource:
         currency: str,
         country: Optional[str] = None,
         proxy: Optional[str] = None,
+        browser_json: bool = False,
     ) -> None:
+        # browser_json (--fetch browser): read the board's ds:1 JSON payload
+        # first, DOM cards only as fallback/click targets. detail keeps DOM.
+        self._browser_json = browser_json
         self._config = config or BrowserSessionConfig(
             state_filename=STATE_FILENAME,
             locale=FETCH_LOCALE,
@@ -477,6 +485,18 @@ class GoogleFlightsSource:
         validate_capabilities(trip, allow_multi_city=True)
         if isinstance(trip, (MultiCity, RoundTrip)):
             return self._fetch_multi(trip)
+        if self._browser_json:
+            html = self._fetch_html(
+                build_search_url(
+                    trip,
+                    html_lang=self._config.html_lang,
+                    currency=self._config.currency,
+                    country=self._config.country,
+                ),
+                trip,
+                full=True,
+            )
+            return self._browser_oneway_cards(html, trip)
         return parse_flight_cards(
             self._fetch_html(
                 build_search_url(
@@ -599,7 +619,7 @@ class GoogleFlightsSource:
             if isinstance(trip, RoundTrip):
                 self._restore_airports(page, trip)
             leaders = sorted(
-                self._multi_board(page, trip.legs[0]),
+                self._multi_board(page, trip.legs[0], trip),
                 key=lambda ic: parse_price(ic[1].price) or float("inf"),
             )
             budget = max(2, _MULTI_CLICK_BUDGET // (len(trip.legs) - 1))
@@ -610,7 +630,7 @@ class GoogleFlightsSource:
                         self._multi_reset(page, url, trip)
                     # Re-locate the candidate on the (re)loaded board by owned
                     # identity; row order is not guaranteed across reloads.
-                    board = self._multi_board(page, trip.legs[0])
+                    board = self._multi_board(page, trip.legs[0], trip)
                     dom_index = _multi_row_index(board, leader)
                     selected_leader = next(card for row, card in board if row == dom_index)
                     path = [selected_leader.legs[0]]
@@ -618,13 +638,13 @@ class GoogleFlightsSource:
                     for leg in trip.legs[1:-1]:
                         checkpoint()
                         continuations = sorted(
-                            self._multi_board(page, leg),
+                            self._multi_board(page, leg, trip),
                             key=lambda ic: parse_price(ic[1].price) or float("inf"),
                         )
                         next_index, next_card = continuations[0]
                         path.append(next_card.legs[0])
                         self._multi_click(page, next_index)
-                    finals = self._multi_board(page, trip.legs[-1])
+                    finals = self._multi_board(page, trip.legs[-1], trip)
                 except SearchDeadline:
                     if not complete:
                         raise
@@ -665,7 +685,109 @@ class GoogleFlightsSource:
         self._query_meta[trip] = (self.partial_error, self.scope_bound)
         return tuple(complete)
 
-    def _multi_board(self, page: Page, leg: FlightLeg) -> list[tuple[int, RawFlightCard]]:
+
+    def _verify_occupancy(self, html: str, trip: Trip) -> None:
+        """Passenger echo on the browser board, same labels sweep verifies."""
+        root = LexborHTMLParser(html)
+        occupancy = {
+            "Number of adult passengers": trip.adults,
+            "Number of children aged 2 to 11": trip.children,
+            "Number of infants in their own seat": trip.infants_in_seat,
+            "Number of infants on lap": trip.infants_on_lap,
+        }
+        for label, expected in occupancy.items():
+            node = root.css_first(f'[aria-label="{label}"]')
+            echoed = node.attributes.get("aria-valuenow") if node is not None else None
+            if echoed is None and node is not None:
+                live = node.css_first('[aria-live="polite"]')
+                echoed = None if live is None else live.text(strip=True)
+            if echoed is None or str(echoed).strip() != str(expected):
+                raise GoogleFlightsMarkupError(
+                    "Browser page did not echo the requested passenger occupancy."
+                )
+
+    def _json_cards(self, html: str, trip: Trip) -> tuple[RawFlightCard, ...] | None:
+        """ds:1 JSON cards from the browser page, or None to fall back to DOM.
+
+        The payload is extracted as balanced JSON, never executed. An error
+        frame is a provider block, not a DOM-fallback case.
+        """
+        if ds1_error_frame_status(html) is not None:
+            raise GoogleFlightsBlocked(
+                "Google Flights paused this browser request. Availability is unknown."
+            )
+        try:
+            cards = parse_shopping_page(html, currency=self._config.currency)
+        except EmptyShoppingResults as exc:
+            raise NoFlightsFound() from exc
+        except ShoppingErrorFrame as exc:
+            raise GoogleFlightsBlocked(
+                "Google Flights paused this browser request. Availability is unknown."
+            ) from exc
+        except CompactParseMiss:
+            return None
+        self._verify_occupancy(html, trip)
+        return cards
+
+    def _browser_oneway_cards(self, html: str, trip: Trip) -> tuple[RawFlightCard, ...]:
+        cards = self._json_cards(html, trip)
+        if cards is None:
+            return parse_flight_cards(extract_main_html(html))
+        matched = tuple(card for card in cards if matches_leg(card, trip.legs[0]))
+        if not matched:
+            raise GoogleFlightsMarkupError(
+                "Browser JSON rows did not prove the requested route, date and stops."
+            )
+        return matched
+
+    @staticmethod
+    def _card_identity(card: RawFlightCard) -> tuple[object, ...] | None:
+        if len(card.legs) != 1 or not card.legs[0].segments:
+            return None
+        segments = card.legs[0].segments
+        identity = tuple(
+            (s.origin, s.destination, s.departure_date, s.flight_number) for s in segments
+        )
+        if any(value is None or value == "" for row in identity for value in row):
+            return None
+        return normalize_clock(card.departure), identity
+
+    def _json_board(
+        self, html: str, leg: FlightLeg, trip: Trip
+    ) -> list[tuple[int, RawFlightCard]] | None:
+        """JSON board rows paired with DOM indexes for clicking, or None.
+
+        Round-trip UX: the outbound board lists outbound journeys; return
+        options exist only after clicking one. JSON gives structured rows,
+        the DOM row is the click target — pairing is by owned identity
+        (segments + departure clock), never by position alone.
+        """
+        cards = self._json_cards(html, trip)
+        if cards is None:
+            return None
+        matched = [card for card in cards if matches_leg(card, leg)]
+        if not matched:
+            return None
+        parser = LexborHTMLParser(extract_main_html(html))
+        dom: dict[tuple[object, ...], int] = {}
+        for position, item in enumerate(parser.css(CARD_SELECTOR)):
+            dom_card = _extract_card(item)
+            if dom_card is None:
+                continue
+            identity = self._card_identity(dom_card)
+            if identity is not None and identity not in dom:
+                dom[identity] = position
+        board: list[tuple[int, RawFlightCard]] = []
+        for card in matched:
+            identity = self._card_identity(card)
+            if identity is None or identity not in dom:
+                return None  # unclickable JSON row: DOM board owns this board
+            board.append((dom[identity], card))
+        return board
+
+    def _multi_board(
+        self, page: Page, leg: FlightLeg, trip: Trip | None = None
+    ) -> list[tuple[int, RawFlightCard]]:
         """(DOM row index, card) pairs echoing the requested journey leg.
 
         The index counts every ``ul.Rk10dc li`` in document order so the row can
@@ -682,6 +804,11 @@ class GoogleFlightsSource:
             raise
         checkpoint()
         self._check_board(page)
+        if self._browser_json and trip is not None:
+            full = _evaluate(page, "() => document.documentElement?.outerHTML || ''")
+            board = self._json_board(full, leg, trip)
+            if board:
+                return board
         html = _evaluate(page, "() => document.querySelector('[role=\"main\"]')?.innerHTML || ''")
         matched: list[tuple[int, RawFlightCard]] = []
         parser = LexborHTMLParser(html)
@@ -793,7 +920,7 @@ class GoogleFlightsSource:
         page.locator(BOARD_READY_SELECTOR).first.wait_for(timeout=bounded_ms(READY_PROBE_MS))
         self._check_board(page)
 
-    def _fetch_html(self, url: str, trip: Trip | None = None) -> str:
+    def _fetch_html(self, url: str, trip: Trip | None = None, *, full: bool = False) -> str:
         self._check_pause()
         page = self._session.new_page()
         self._responses.clear()
@@ -813,7 +940,10 @@ class GoogleFlightsSource:
                 self._await_results(page)
                 self._check_board(page)
                 return _evaluate(
-                    page, "() => document.querySelector('[role=\"main\"]')?.innerHTML || ''"
+                    page,
+                    "() => document.documentElement?.outerHTML || ''"
+                    if full
+                    else "() => document.querySelector('[role=\"main\"]')?.innerHTML || ''",
                 )
             except SearchDeadline:
                 raise

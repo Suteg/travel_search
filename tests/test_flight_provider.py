@@ -186,7 +186,7 @@ class RefusalTest(unittest.TestCase):
             search_flights([_query()], exclude_basic_economy=True)
 
     def test_echo_only_flags_refused_on_detail(self) -> None:
-        with self.assertRaisesRegex(ValueError, "fetch 'detail' cannot apply"):
+        with self.assertRaisesRegex(ValueError, "cannot apply them"):
             search_flights([_query()], fetch="detail", less_emissions=True)
 
     def test_echo_only_flags_refused_on_round_trip(self) -> None:

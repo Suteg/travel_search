@@ -293,7 +293,8 @@ and flex offers carry the same distance fields.
 | Mode | Behavior |
 | --- | --- |
 | `--fetch sweep` | Fetch the public Google Flights results page over Chrome-TLS HTTP/2; no browser or unsigned shopping RPC is used. |
-| `--fetch detail` | Use Playwright and Chromium. Requires the browser extra and a Chromium installation. |
+| `--fetch browser` | Launch headless Chromium first (persistent `pw_state_google.json`), read the board's `ds:1` JSON payload, DOM cards only as fallback/click targets. Round trips click a bounded set of outbound rows (at most eight), then read return options; the return board's package total is the price, never the outbound-only amount. Requires the browser extra and Chromium. |
+| `--fetch detail` | Use Playwright and Chromium, parsing DOM cards. Requires the browser extra and a Chromium installation. |
 | `--fetch auto` | Use the public-page sweep for every flight search, regardless of query count or browser availability. |
 
 A public sweep never falls back to detail results after an empty result, parse
@@ -307,8 +308,8 @@ is unavailable the final error names that. A missing or malformed `ds:1` bootstr
 failure; only a recognized provider-empty shape means no results. Round-trip
 searches check at most eight outbound candidates through selected return pages.
 The public page bootstraps no multi-city results, so `auto` and `sweep` refuse
-`--trip multi` before any request. Use an explicit `--fetch detail` for
-multi-city; it drives the browser through each leg. It was checked live once, on 2026-10-08, with a two-leg route (MAD-LHR, LHR-AMS); Google's board markup can drift, so a `markup_drift` or timeout result is possible. Detail refuses bag and carrier filters.
+`--trip multi` before any request. Use an explicit `--fetch detail` or `--fetch browser` for
+multi-city; it drives the browser through each leg. It was checked live once, on 2026-10-08, with a two-leg route (MAD-LHR, LHR-AMS); Google's board markup can drift, so a `markup_drift` or timeout result is possible. Detail and browser refuse bag and carrier filters.
 
 Flights (including detail), dates, flex, and explore accept `--proxy URL` (`proxy` in MCP).
 `VIAJANTE_SWEEP_MODE=standard` allows at most 8 concurrent GETs; `conservative`

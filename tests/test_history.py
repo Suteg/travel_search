@@ -858,7 +858,7 @@ class ArgumentOnlyChecksTests(_State):
     }
     FLIGHT_CASES = (
         ({"top": 0}, {"top": 0}, "top must be positive"),
-        ({"fetch": "bogus"}, {"fetch": "bogus"}, "fetch must be 'auto', 'sweep', or 'detail'"),
+        ({"fetch": "bogus"}, {"fetch": "bogus"}, "fetch must be 'auto', 'sweep', 'detail', or 'browser'"),
         ({"sort": "bogus"}, {"sort": "bogus"}, None),
         ({"country": "XYZ"}, {"country": "XYZ"}, None),
         (

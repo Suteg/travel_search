@@ -1651,12 +1651,14 @@ def _build_parser() -> argparse.ArgumentParser:
     flights.add_argument(
         "--fetch",
         default="auto",
-        choices=["auto", "sweep", "detail"],
+        choices=["auto", "sweep", "detail", "browser"],
         help=(
             "sweep reads the public results page over a Chrome-TLS HTTP/2 session; "
-            "detail is the Playwright scrape (required for --trip multi; "
-            "refuses bag and carrier filters). "
-            "auto uses public-page sweep; detail is an explicit browser mode (default auto)"
+            "browser launches headless Chromium first and reads the board ds:1 JSON "
+            "(round trips click an outbound, then read return options); "
+            "detail is the Playwright DOM scrape (required for --trip multi; "
+            "browser/detail refuse bag and carrier filters). "
+            "auto uses public-page sweep (default auto)"
         ),
     )
     _add_owned_shop_filters(flights)
@@ -1834,10 +1836,10 @@ def _build_parser() -> argparse.ArgumentParser:
     trip.add_argument(
         "--fetch",
         default="auto",
-        choices=["auto", "sweep", "detail"],
+        choices=["auto", "sweep", "detail", "browser"],
         help=(
-            "sweep is a fast HTTP shortlist; detail is the Playwright scrape. "
-            "auto uses public-page sweep; detail is an explicit browser mode (default auto)"
+            "sweep is a fast HTTP shortlist; browser is headless Chromium + ds:1 JSON; "
+            "detail is the Playwright DOM scrape. auto uses public-page sweep (default auto)"
         ),
     )
     _add_hotel_filter_flags(trip)
@@ -2161,7 +2163,7 @@ def _build_parser() -> argparse.ArgumentParser:
     recheck.add_argument(
         "--fetch",
         default=None,
-        choices=["auto", "sweep", "detail"],
+        choices=["auto", "sweep", "detail", "browser"],
         help="Fetch mode; defaults to the offer's own backend",
     )
     recheck.add_argument(

@@ -31,7 +31,7 @@ def budget_candidates(
         return ()
     if type(budget) is not int or not 1 <= budget <= MAX_DATE_WINDOW_DAYS:
         raise ValueError(f"query_budget must be an integer from 1 to {MAX_DATE_WINDOW_DAYS}")
-    if fetch == "detail" or nearby_days:
+    if fetch in ("detail", "browser") or nearby_days:
         raise ValueError("query_budget requires public flights and nearby_days=0")
     unique: dict[FlightQuery, FlightQuery] = {}
     for trip in trips:

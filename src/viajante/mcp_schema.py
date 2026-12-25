@@ -105,7 +105,7 @@ _OPTIONS = {
     "cabin": get_args(FlightCabin),
     "source": get_args(HotelSourceName),
     "sort": FLIGHT_SORTS,
-    "fetch": ("auto", "sweep", "detail"),
+    "fetch": ("auto", "sweep", "detail", "browser"),
     "kind": ("flight", "hotel"),
     "drop_basis": ("previous", "prior_low"),
 }
