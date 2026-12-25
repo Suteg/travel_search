@@ -104,8 +104,12 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   `error_code: cards_unparsed`. It is not a complete answer. A page where every
   card fails stays `markup_drift`. Route or date matching and local filters are
   not unparsed cards.
-- A public sweep never falls back to detail after an empty page, a parse failure,
-  or a provider block. Its `ds:1` data is extracted as balanced JSON and never
+- A public sweep never falls back to detail results after an empty page, a parse
+  failure, or a provider block. One narrow exception: a sync page (/sgsync) or
+  blank-airports form triggers one headless-browser warm-up of the same URL
+  (JS verification only, no fares read; state in pw_state_google.json, 0600),
+  then one sweep retry. Never on 429/rate-limit; unavailable browser extra is
+  named in the final error. Its `ds:1` data is extracted as balanced JSON and never
   executed. Do not fabricate an RPC envelope. Flights, dates, and flex send no
   unsigned shopping or calendar RPC. A status 13 on the explore catalog is recorded
   as a cooldown like any other. Three public-page status-13 error frames, or

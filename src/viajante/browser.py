@@ -80,6 +80,10 @@ class ChromiumSession:
     def new_page(self) -> Page:
         return self._ensure_context().new_page()
 
+    def persist_state(self) -> None:
+        """Write storage state now (warm-up), not only on close/reset."""
+        self._persist_state()
+
     def reset(self) -> None:
         with contextlib.suppress(Exception):
             self._persist_state()
@@ -133,11 +137,17 @@ class ChromiumSession:
     def _persist_state(self) -> None:
         if self._context is None or not self.persist_state_on_close:
             return
-        self._state_dir.mkdir(parents=True, exist_ok=True)
+        self._state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            self._state_dir.chmod(0o700)
         temporary = self._state_path.with_suffix(".json.tmp")
         try:
             self._context.storage_state(path=str(temporary))
+            with contextlib.suppress(OSError):
+                temporary.chmod(0o600)
             os.replace(temporary, self._state_path)
+            with contextlib.suppress(OSError):
+                self._state_path.chmod(0o600)
         finally:
             with contextlib.suppress(FileNotFoundError):
                 temporary.unlink()

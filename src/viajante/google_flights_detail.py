@@ -15,7 +15,7 @@ from selectolax.lexbor import LexborHTMLParser
 if TYPE_CHECKING:  # the browser extra is optional
     from playwright.sync_api import Page, Response
 
-from viajante.browser import BrowserSessionConfig, ChromiumSession
+from viajante.browser import BrowserSessionConfig, ChromiumSession, playwright_available
 from viajante.consent import save_browser_rejection
 from viajante.control import (
     SearchDeadline,
@@ -60,6 +60,7 @@ from viajante.ratelimit import (  # noqa: F401 - re-exported for callers and tes
     rate_limit_advice,
     rate_limit_status,
 )
+from viajante.storage import default_state_dir
 
 STATE_FILENAME = "pw_state_google.json"
 
@@ -161,6 +162,84 @@ def _is_wait_timeout(exc: BaseException) -> bool:
     except ImportError:
         return False
     return isinstance(exc, PlaywrightTimeout)
+
+
+class BrowserWarmupUnavailable(RuntimeError):
+    """The browser extra/Chromium needed for sync warm-up is not installed."""
+
+
+def _is_sync_url(url: str) -> bool:
+    parts = urlsplit(url or "")
+    return parts.path == "/sgsync" and (
+        parts.hostname == "google.com" or (parts.hostname or "").endswith(".google.com")
+    )
+
+
+def _is_context_destroyed(exc: BaseException) -> bool:
+    text = str(exc).casefold()
+    return "execution context was destroyed" in text or "context was destroyed" in text
+
+
+def _settle_sync(page: Page) -> None:
+    """Let Google's /sgsync JS check finish and navigate back, bounded.
+
+    The sync page redirects itself once its script runs; evaluating during
+    that navigation destroys the execution context. Wait for the URL to
+    leave /sgsync (or load state to settle) instead of racing it. A sync
+    page that never completes is a block, distinct from a loaded board.
+    """
+    for _ in range(3):
+        checkpoint()
+        if not _is_sync_url(getattr(page, "url", "") or ""):
+            return
+        try:
+            page.wait_for_url(
+                lambda url: not _is_sync_url(url),
+                timeout=bounded_ms(PAGE_TIMEOUT_MS),
+            )
+        except SearchDeadline:
+            raise
+        except Exception as exc:
+            checkpoint()
+            if _is_sync_url(getattr(page, "url", "") or ""):
+                raise GoogleFlightsBlocked(
+                    "Google Flights sync verification did not complete in the browser. "
+                    "Flight results did not load; availability is unknown."
+                ) from exc
+    if _is_sync_url(getattr(page, "url", "") or ""):
+        raise GoogleFlightsBlocked(
+            "Google Flights sync verification did not complete in the browser. "
+            "Flight results did not load; availability is unknown."
+        )
+
+
+def _evaluate(page: Page, script: str, arg=None):
+    """page.evaluate that survives a sync/consent navigation destroying context."""
+    last: BaseException | None = None
+    for _ in range(3):
+        checkpoint()
+        _settle_sync(page)
+        try:
+            return page.evaluate(script) if arg is None else page.evaluate(script, arg)
+        except SearchDeadline:
+            raise
+        except Exception as exc:
+            if not _is_context_destroyed(exc):
+                raise
+            last = exc
+            checkpoint()
+            _settle_sync(page)
+            with contextlib.suppress(Exception):
+                page.wait_for_load_state("domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
+    raise GoogleFlightsMarkupError(
+        "Browser page kept navigating (sync verification) while it was being read. "
+        "Flight results did not load; availability is unknown."
+    ) from last
+
+
+def _goto_settled(page: Page, url: str) -> None:
+    page.goto(url, wait_until="domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
+    _settle_sync(page)
 
 
 def _text_or_none(node) -> Optional[str]:
@@ -510,9 +589,10 @@ class GoogleFlightsSource:
             page.on("response", self._observe)
         complete: list[RawFlightCard] = []
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
+            _goto_settled(page, url)
             if "consent.google" in page.url:
                 self._dismiss_consent(page)
+                _settle_sync(page)
             if looks_blocked("", page.url):
                 self._check_board(page)
                 raise GoogleFlightsBlocked("Google Flights blocked the browser request.")
@@ -602,7 +682,7 @@ class GoogleFlightsSource:
             raise
         checkpoint()
         self._check_board(page)
-        html = page.evaluate("() => document.querySelector('[role=\"main\"]')?.innerHTML || ''")
+        html = _evaluate(page, "() => document.querySelector('[role=\"main\"]')?.innerHTML || ''")
         matched: list[tuple[int, RawFlightCard]] = []
         parser = LexborHTMLParser(html)
         for position, item in enumerate(parser.css(CARD_SELECTOR)):
@@ -620,13 +700,14 @@ class GoogleFlightsSource:
 
     @staticmethod
     def _multi_sig(page: Page) -> str:
-        return page.evaluate(
+        return _evaluate(
+            page,
             "() => {"
             "const m = document.querySelector('[role=\"main\"]');"
             "if (!m) return '';"
             "const h = m.querySelector('h3');"
             "const r = m.querySelector('ul.Rk10dc li');"
-            "return (h ? h.textContent : '') + '|' + (r ? r.textContent : '');}"
+            "return (h ? h.textContent : '') + '|' + (r ? r.textContent : '');}",
         )
 
     def _multi_click(self, page: Page, dom_index: int) -> None:
@@ -662,7 +743,7 @@ class GoogleFlightsSource:
         """Return to the first journey's board for the next candidate."""
         self._check_pause()
         try:
-            page.goto(url, wait_until="domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
+            _goto_settled(page, url)
             if looks_blocked("", page.url):
                 self._check_board(page)
                 raise GoogleFlightsBlocked("Google Flights blocked the browser request.")
@@ -684,10 +765,13 @@ class GoogleFlightsSource:
 
     def _restore_airports(self, page: Page, trip: Trip) -> None:
         """Google sometimes opens a dated form with both airport inputs blank."""
-        blank = page.evaluate("""() => ['Where from', 'Where to'].every(label => {
+        blank = _evaluate(
+            page,
+            """() => ['Where from', 'Where to'].every(label => {
             const input = document.querySelector('input[aria-label^="' + label + '"]');
             return input && input.value === '' && input.getClientRects().length > 0;
-        })""")
+        })""",
+        )
         if blank is not True:
             return
         leg = trip.legs[0]
@@ -717,9 +801,10 @@ class GoogleFlightsSource:
             page.on("response", self._observe)
         try:
             try:
-                page.goto(url, wait_until="domcontentloaded", timeout=bounded_ms(PAGE_TIMEOUT_MS))
+                _goto_settled(page, url)
                 if "consent.google" in page.url:
                     self._dismiss_consent(page)
+                    _settle_sync(page)
                 if looks_blocked("", page.url):
                     self._check_board(page)
                     raise GoogleFlightsBlocked("Google Flights blocked the browser request.")
@@ -727,8 +812,8 @@ class GoogleFlightsSource:
                     self._restore_airports(page, trip)
                 self._await_results(page)
                 self._check_board(page)
-                return page.evaluate(
-                    "() => document.querySelector('[role=\"main\"]')?.innerHTML || ''"
+                return _evaluate(
+                    page, "() => document.querySelector('[role=\"main\"]')?.innerHTML || ''"
                 )
             except SearchDeadline:
                 raise
@@ -753,7 +838,7 @@ class GoogleFlightsSource:
             if not _is_wait_timeout(exc):
                 raise
         checkpoint()  # a wait the deadline cut short is a deadline, not a drifted board
-        if page.evaluate("() => document.readyState") == "complete":
+        if _evaluate(page, "() => document.readyState") == "complete":
             raise GoogleFlightsMarkupError(
                 "Results page finished loading with no results grid and no empty state."
             )
@@ -786,3 +871,94 @@ class GoogleFlightsSource:
         if declined:
             with contextlib.suppress(AttributeError, OSError):
                 save_browser_rejection(page)
+
+
+def warm_google_search(
+    url: str,
+    *,
+    currency: str,
+    country: Optional[str] = None,
+    proxy: Optional[str] = None,
+    state_dir: Optional[Path] = None,
+    session: Optional[ChromiumSession] = None,
+) -> bool:
+    """Open a search URL in headless Chromium so /sgsync JS can complete.
+
+    Warm-up only: no fares are read here; the sweep retry owns the result.
+    Browser storage state persists in pw_state_google.json (0600) so the
+    next search reuses the verified session instead of warming every time.
+    Raises BrowserWarmupUnavailable when the browser extra is missing, and
+    GoogleFlightsBlocked on 429/sync-that-never-completes (never retried).
+    """
+    if session is None and not playwright_available():
+        raise BrowserWarmupUnavailable(
+            "browser warm-up unavailable: install viajante[browser] and Chromium "
+            "(playwright install chromium)"
+        )
+    checkpoint()
+    state = rate_limit_status()
+    if state is not None and not proxy:
+        raise GoogleFlightsBlocked(
+            rate_limit_advice(state, sent=False),
+            status=429,
+            retry_until=state["until"],
+            diagnostics={
+                "request_sent": False,
+                "attempts": 0,
+                "cooldown_basis": state.get("basis"),
+            },
+        )
+    own_session = session is None
+    if session is None:
+        config = BrowserSessionConfig(
+            state_filename=STATE_FILENAME,
+            locale=FETCH_LOCALE,
+            html_lang=SCRAPE_LANGUAGE,
+            currency=currency,
+            proxy=proxy,
+            country=country,
+        )
+        session = ChromiumSession(state_dir or default_state_dir(), config)
+    page = session.new_page()
+    statuses: list[int] = []
+
+    def _observe(response) -> None:
+        if response.status == 429 and response.request.resource_type == "document":
+            statuses.append(429)
+
+    try:
+        if hasattr(page, "on"):
+            page.on("response", _observe)
+        try:
+            _goto_settled(page, url)
+        except Exception as exc:
+            if "executable" in str(exc).casefold() or "playwright install" in str(exc).casefold():
+                raise BrowserWarmupUnavailable(
+                    "browser warm-up unavailable: Chromium is not installed "
+                    "(playwright install chromium)"
+                ) from exc
+            raise
+        if "consent.google" in (page.url or ""):
+            GoogleFlightsSource._dismiss_consent(page)
+            _settle_sync(page)
+        if statuses:
+            state = None if proxy else note_rate_limited(endpoint=endpoint_label(url))
+            raise GoogleFlightsBlocked(
+                rate_limit_advice(state) if state else "Google paused this browser request.",
+                status=429,
+                retry_until=state["until"] if state else None,
+                diagnostics={"request_sent": True, "attempts": 1, "http_status": 429},
+            )
+        if looks_blocked("", page.url or ""):
+            raise GoogleFlightsBlocked("Google Flights blocked the browser warm-up request.")
+        # Let the board's own scripts settle, bounded; results are not read.
+        with contextlib.suppress(Exception):
+            page.wait_for_load_state("domcontentloaded", timeout=bounded_ms(READY_PROBE_MS))
+        _settle_sync(page)
+        session.persist_state()
+        return True
+    finally:
+        with contextlib.suppress(Exception):
+            page.close()
+        if own_session:
+            session.close()

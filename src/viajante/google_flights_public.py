@@ -537,6 +537,9 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         self._price_insights: dict[Trip, tuple[PriceInsight | None, str | None]] = {}
         self._card_pages: dict[int, dict[str, tuple[int, int]]] = {}
         self._stopped_error: GoogleFlightsBlocked | None = None
+        self._browser_warmed = False
+        self._warmup_error: str | None = None
+        self._warmup_enabled = self._injected_client is None
         self._explore_browser = explore_session(
             html_lang=self._html_lang,
             currency=self._currency,
@@ -932,15 +935,47 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
             return None, None
         return price_insight_from_page(html, data, currency=self._currency)
 
+    def _warm_browser(self, url: str) -> None:
+        """One headless-browser warm-up per source after a sync/blank page.
+
+        Warm-up only: fares still come from the sweep retry. Skipped for an
+        injected client (embedders own their session) and never attempted
+        on 429/rate-limit — callers only reach here on sync/blank pages.
+        Failure is recorded, not raised: the sweep retry still runs, and a
+        still-sync result names the unavailable warm-up honestly.
+        """
+        if self._browser_warmed or not self._warmup_enabled:
+            return
+        self._browser_warmed = True
+        checkpoint()
+        try:
+            from viajante.google_flights_detail import warm_google_search
+
+            warm_google_search(
+                url, currency=self._currency, country=self._country, proxy=self._proxy
+            )
+        except SearchDeadline:
+            raise
+        except Exception as exc:  # warm-up is best-effort; retry owns the outcome
+            checkpoint()
+            self._warmup_error = f"{type(exc).__name__}: {exc}"
+
+    def _note_warmup_failure(self, exc: BaseException) -> None:
+        if self._warmup_error and isinstance(exc, GoogleFlightsMarkupError):
+            exc.args = (f"{exc} Browser warm-up did not complete ({self._warmup_error}).",)
+
+
     def _read_page_retry(
         self, trip: Trip, outbound: RawJourneyLeg | None = None
     ) -> tuple[RawFlightCard, ...]:
         try:
             return self._read_page(trip, outbound)
         except (_SyncPage, _BlankFormPage):
-            # The sync/bot-check page sticks to the session's cookies;
-            # clearing them (SOCS kept) is what lets the retry load.
+            # Cookie reset alone does not cure /sgsync: its JS must run in a
+            # real browser. Clear cookies (SOCS kept), warm up headless
+            # Chromium on the same URL, then retry the sweep once.
             self.clear_cookies_keep_consent()
+            self._warm_browser(self._url(trip, outbound))
         except SweepTransportError:
             self.reset()
         except GoogleFlightsBlocked as exc:
@@ -950,6 +985,7 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         try:
             return self._read_page(trip, outbound)
         except Exception as exc:
+            self._note_warmup_failure(exc)
             diagnostics = getattr(exc, "diagnostics", None)
             if isinstance(diagnostics, dict):
                 exc.diagnostics = {**diagnostics, "attempts": 2}  # type: ignore[attr-defined]  # checked above
@@ -984,12 +1020,15 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         retry = [index for index, response in enumerate(first) if _response_retriable(response)]
         if not retry:
             return first, client
-        if any(
-            _is_sync_page(first[index])
-            or (first[index].status == 200 and _is_blank_form(first[index].text))
+        sync_slots = [
+            index
             for index in retry
-        ):
+            if _is_sync_page(first[index])
+            or (first[index].status == 200 and _is_blank_form(first[index].text))
+        ]
+        if sync_slots:
             self.clear_cookies_keep_consent()
+            self._warm_browser(urls[sync_slots[0]])
         if any(first[index].status == SWEEP_TRANSPORT_STATUS for index in retry):
             self.reset()
             client = self._ensure_client()

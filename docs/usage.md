@@ -296,8 +296,14 @@ and flex offers carry the same distance fields.
 | `--fetch detail` | Use Playwright and Chromium. Requires the browser extra and a Chromium installation. |
 | `--fetch auto` | Use the public-page sweep for every flight search, regardless of query count or browser availability. |
 
-A public sweep never falls back to detail after an empty result, parse failure,
-or provider block. A missing or malformed `ds:1` bootstrap payload is a parse
+A public sweep never falls back to detail results after an empty result, parse
+failure, or provider block. One narrow exception: when Google serves its
+intermediate sync page (`/sgsync`) or a blank-airports form, the sweep opens
+the same URL once in headless Chromium (browser extra) so the verification
+script can run, persists that browser state (`pw_state_google.json`, mode
+0600), and retries the sweep once; fares still come from the sweep. This
+never happens on HTTP 429/rate-limit, and if the browser extra or Chromium
+is unavailable the final error names that. A missing or malformed `ds:1` bootstrap payload is a parse
 failure; only a recognized provider-empty shape means no results. Round-trip
 searches check at most eight outbound candidates through selected return pages.
 The public page bootstraps no multi-city results, so `auto` and `sweep` refuse
