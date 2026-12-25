@@ -88,6 +88,123 @@ def launch_args() -> list[str]:
     ]
 
 
+# Applied before any page script. Installed Chrome already has window.chrome, so
+# the guard returns at once; Playwright's bundled headless shell gets the same
+# loadTimes/csi/app shape instead of `undefined`.
+CHROME_OBJECT_SHIM_JS = """(() => {
+  if (typeof window.chrome !== 'undefined') return;
+  const origin = performance.timeOrigin || Date.now();
+  const loadTimes = () => {
+    const start = origin / 1000;
+    const finish = start + performance.now() / 1000;
+    return {
+      requestTime: start,
+      startLoadTime: start,
+      commitLoadTime: finish,
+      finishDocumentLoadTime: finish,
+      finishLoadTime: finish,
+      firstPaintTime: finish,
+      firstPaintAfterLoadTime: 0,
+      navigationType: 'Navigate',
+      wasFetchedViaSpdy: true,
+      wasNpnNegotiated: true,
+      npnNegotiatedProtocol: 'h2',
+      wasAlternateProtocolAvailable: false,
+      connectionInfo: 'h2',
+    };
+  };
+  const csi = () => ({
+    startE: Math.round(origin),
+    onloadT: Math.round(origin + performance.now()),
+    pageT: Math.round(performance.now() * 1000) / 1000,
+    tran: 15,
+  });
+  const app = {
+    isInstalled: false,
+    getDetails: () => null,
+    getIsInstalled: () => false,
+    installState: () => 'disabled',
+    runningState: () => 'cannot_run',
+    InstallState: {DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed'},
+    RunningState: {CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running'},
+  };
+  Object.defineProperty(window, 'chrome', {
+    value: {loadTimes, csi, app},
+    writable: true,
+    enumerable: true,
+    configurable: false,
+  });
+})();"""
+
+# Applied before any page script. Real Chrome on macOS exposes five PDF plugins
+# and two MIME types; Playwright's headless shell has zero. The guard returns at
+# once on a browser that already reports plugins; the shell gets instances with
+# the native prototype chain (PluginArray/Plugin/MimeType) and patched prototype
+# accessors backed by WeakMaps, so instanceof, Object.keys and length match.
+PLUGINS_SHIM_JS = """(() => {
+  if (typeof navigator === 'undefined' || !navigator.plugins) return;
+  if (navigator.plugins.length > 0) return;
+  const hide = (obj, key, value, enumerable) =>
+    Object.defineProperty(obj, key, {value, enumerable: !!enumerable, configurable: true, writable: false});
+  const accessor = (obj, key, get, enumerable) =>
+    Object.defineProperty(obj, key, {get, enumerable: !!enumerable, configurable: true});
+
+  const pluginArrays = new WeakMap();
+  const pluginEntries = new WeakMap();
+  const mimeArrays = new WeakMap();
+
+  Object.defineProperties(PluginArray.prototype, {
+    length: {get() { const v = pluginArrays.get(this); return v ? v.length : 0; }, configurable: true},
+    item: {value(i) { const v = pluginArrays.get(this); return v && v[i] ? v[i] : null; }, configurable: true, writable: true},
+    namedItem: {value(n) { const v = pluginArrays.get(this); const p = v && v.find((x) => x.name === n); return p || null; }, configurable: true, writable: true},
+    refresh: {value() {}, configurable: true, writable: true},
+  });
+  Object.defineProperties(MimeTypeArray.prototype, {
+    length: {get() { const v = mimeArrays.get(this); return v ? v.length : 0; }, configurable: true},
+    item: {value(i) { const v = mimeArrays.get(this); return v && v[i] ? v[i] : null; }, configurable: true, writable: true},
+    namedItem: {value(n) { const v = mimeArrays.get(this); const m = v && v.find((x) => x.type === n); return m || null; }, configurable: true, writable: true},
+  });
+  Object.defineProperties(Plugin.prototype, {
+    length: {get() { const v = pluginEntries.get(this); return v ? v.length : 0; }, configurable: true},
+    item: {value(i) { const v = pluginEntries.get(this); return v && v[i] ? v[i] : null; }, configurable: true, writable: true},
+    namedItem: {value(n) { const v = pluginEntries.get(this); const m = v && v.find((x) => x.type === n); return m || null; }, configurable: true, writable: true},
+  });
+
+  const mimes = [];
+  const plugins = [];
+  for (const [i, type] of ['application/pdf', 'text/pdf'].entries()) {
+    const m = Object.create(MimeType.prototype);
+    hide(m, 'type', type, true);
+    hide(m, 'suffixes', 'pdf', true);
+    hide(m, 'description', 'Portable Document Format', true);
+    accessor(m, 'enabledPlugin', () => plugins[0], true);
+    mimes.push(m);
+  }
+  for (const name of ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer', 'Microsoft Edge PDF Viewer', 'WebKit built-in PDF']) {
+    const p = Object.create(Plugin.prototype);
+    hide(p, 'name', name, true);
+    hide(p, 'filename', 'internal-pdf-viewer', true);
+    hide(p, 'description', 'Portable Document Format', true);
+    hide(p, '0', mimes[0], true);
+    hide(p, '1', mimes[1], true);
+    pluginEntries.set(p, mimes);
+    plugins.push(p);
+  }
+  const pluginArray = Object.create(PluginArray.prototype);
+  plugins.forEach((p, i) => hide(pluginArray, String(i), p, true));
+  pluginArrays.set(pluginArray, plugins);
+  const mimeArray = Object.create(MimeTypeArray.prototype);
+  mimes.forEach((m, i) => hide(mimeArray, String(i), m, true));
+  mimeArrays.set(mimeArray, mimes);
+
+  Object.defineProperties(Navigator.prototype, {
+    plugins: {get() { return pluginArray; }, configurable: true, enumerable: true},
+    mimeTypes: {get() { return mimeArray; }, configurable: true, enumerable: true},
+    pdfViewerEnabled: {get() { return true; }, configurable: true, enumerable: true},
+  });
+})();"""
+
+
 def launch_options(config: "BrowserSessionConfig") -> dict[str, object]:
     options: dict[str, object] = {
         "headless": not config.headed,
@@ -245,6 +362,8 @@ class ChromiumSession:
                     storage_state=str(self._state_path) if self._state_path.exists() else None,
                     **self._context_options(sanitize_user_agent(ua)),
                 )
+        context.add_init_script(CHROME_OBJECT_SHIM_JS)
+        context.add_init_script(PLUGINS_SHIM_JS)
         context.route("**/*", self._block_heavy_resources)
         self._context = context
 
@@ -296,6 +415,8 @@ class ChromiumSession:
                 cookies = state.get("cookies") if isinstance(state, dict) else None
                 if cookies:
                     context.add_cookies(cookies)
+        context.add_init_script(CHROME_OBJECT_SHIM_JS)
+        context.add_init_script(PLUGINS_SHIM_JS)
         context.route("**/*", self._block_heavy_resources)
         self._context = context
 
@@ -381,6 +502,8 @@ def format_fingerprint_report(report: Mapping[str, object]) -> str:
         tells.append("navigator.webdriver")
     if not report.get("window_chrome"):
         tells.append("window.chrome missing")
+    if report.get("plugins") == 0:
+        tells.append("no plugins")
     renderer = str(report.get("webgl_renderer") or "")
     if "SwiftShader" in renderer or "Software" in renderer:
         tells.append("software WebGL renderer")

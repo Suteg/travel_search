@@ -377,10 +377,14 @@ the env vars on the server process; no per-call profile path is needed.
 
 Automation fingerprint: browser launches drop `--enable-automation`, pass
 `--disable-blink-features=AutomationControlled` (hides
-`navigator.webdriver` at the source, no JS patching), and strip the
-`HeadlessChrome` UA token. Installed Google Chrome is preferred over the
-bundled headless shell — it carries `window.chrome`, plugins and brands
-the shell lacks:
+`navigator.webdriver` at the source), and strip the `HeadlessChrome` UA
+token. The bundled headless shell lacks `window.chrome`, so a guarded init
+script defines the same shape (`loadTimes`, `csi`, `app`) before page
+scripts run. A second guarded init script fills `navigator.plugins`,
+`navigator.mimeTypes` and `pdfViewerEnabled` when plugins are empty, with
+the five PDF plugins and two MIME types Chrome reports on macOS. Real
+Chrome skips both shims. Installed Google Chrome is still preferred when
+available — it carries the genuine objects and brands:
 
 ```bash
 VIAJANTE_BROWSER_CHANNEL=chrome viajante flights ... --fetch browser

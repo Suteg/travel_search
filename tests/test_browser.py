@@ -38,6 +38,10 @@ class FakeContext:
         self.storage_paths: list[str] = []
         self.storage_error = storage_error
         self.closed = False
+        self.init_scripts: list[str] = []
+
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
 
     def route(self, pattern, handler) -> None:
         self.route_calls.append((pattern, handler))

@@ -34,7 +34,7 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 
 - CLI (`viajante <cmd> --help`): `flights` (`--split-tickets`), `dates`, `flex`,
   `explore`, `airports`, `hotels`, `hotel-rooms`, `trip`, `hidden-city`,
-  `awards`, `points`, `recheck-offer`, `history`, `watch`, `deals`, `profile`, `bench`, `feedback`.
+  `awards`, `points`, `recheck-offer`, `history`, `watch`, `deals`, `profile`, `browser-check`, `bench`, `feedback`.
 - MCP (stdio, or opt-in loopback Streamable HTTP): `search_flights`,
   `search_dates`, `search_flex`, `search_trip`, `search_explore`,
   `lookup_airports`, `search_hotels`, `search_hotel_rooms`, `get_hotel_details`,
@@ -378,7 +378,7 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - `VIAJANTE_SWEEP_MODE` accepts `standard` (8 concurrent GETs) or `conservative`
   (2). Anything else fails before network work. It is a local concurrency choice,
   not a provider quota.
-- Use Playwright's Chromium user agent for detail. Do not spoof a stale browser UA.
+- Browser launches (detail, Explore, warm-up, Booking) send the launched browser's own user agent: Playwright's bundled Chromium (headless shell, with guarded init scripts defining `window.chrome` = `loadTimes`/`csi`/`app` and filling empty `navigator.plugins`/`mimeTypes` with Chrome's five PDF plugins), or installed Chrome via `VIAJANTE_BROWSER_CHANNEL=chrome` / `VIAJANTE_BROWSER_EXECUTABLE`. A `HeadlessChrome/` token becomes `Chrome/`; `VIAJANTE_BROWSER_USER_AGENT` overrides both. Never hardcode a stale browser UA. Launch flags drop `--enable-automation` and hide `navigator.webdriver`; timezone is `VIAJANTE_BROWSER_TIMEZONE`, default `Europe/Tallinn`. `viajante browser-check` reports the local fingerprint on `about:blank` with no network (`--cdp-url` attaches to a running Chrome).
 
 ## State and private data
 
