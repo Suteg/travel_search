@@ -261,11 +261,30 @@ class QueryEncodingTests(unittest.TestCase):
             trip_kind=2,
         )
         packed = base64.b64decode(encoded)
-        # Field 8 packed enums: adult=1, child=2, infant in seat=3, infant on lap=4.
-        self.assertIn(b"\x42\x05\x01\x01\x02\x03\x04", packed)
+        # Field 8 packed enums, in encoder order (adults, child, seated
+        # infant, lap infant): adult=1, child=2, infant in seat=4,
+        # infant on lap=3. Google's enum puts lap before seat; the reverse
+        # priced a lap infant as a seated infant.
+        self.assertIn(b"\x42\x05\x01\x01\x02\x04\x03", packed)
         two_adults = base64.b64decode(GOLDEN_TFS_TWO_ADULTS)
         self.assertIn(b"\x42\x02\x01\x01", two_adults)
-        self.assertNotIn(b"\x02\x03\x04", two_adults)
+        self.assertNotIn(b"\x02\x04\x03", two_adults)
+
+    def test_lap_and_seat_infant_codes_are_pinned_separately(self) -> None:
+        # Each infant kind alone, so a swap cannot hide behind both codes
+        # being present in one packed field.
+        leg = (FlightLeg("JFK", "LHR", date(2026, 12, 4), max_stops=0),)
+        lap = base64.b64decode(
+            _encode_legs(leg, adults=2, infants_on_lap=1, cabin="economy", trip_kind=2)
+        )
+        seat = base64.b64decode(
+            _encode_legs(leg, adults=2, infants_in_seat=1, cabin="economy", trip_kind=2)
+        )
+        # Field 8, length 3: two adults (1, 1) then lap=3 / seat=4.
+        self.assertIn(b"\x42\x03\x01\x01\x03", lap)
+        self.assertNotIn(b"\x42\x03\x01\x01\x04", lap)
+        self.assertIn(b"\x42\x03\x01\x01\x04", seat)
+        self.assertNotIn(b"\x42\x03\x01\x01\x03", seat)
 
     def test_negative_varint_is_refused_instead_of_looping(self) -> None:
         # A negative int never shifts down to zero; the encoder must raise, not hang.
