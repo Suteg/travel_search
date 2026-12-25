@@ -17,6 +17,7 @@ from viajante.booking import (
     BookingBlocked,
     BookingHotelsSource,
     BookingResultsTimeout,
+    BookingSessionExpired,
     BookingStayMismatch,
 )
 from viajante.booking import (
@@ -285,6 +286,12 @@ def _classify_hotel_failure(exc: BaseException) -> SearchError:
         return SearchError(code=SearchErrorCode.BLOCKED, message=str(exc))
     if isinstance(exc, BookingStayMismatch):
         return SearchError(code=SearchErrorCode.MARKUP_DRIFT, message=str(exc))
+    if isinstance(exc, BookingSessionExpired):
+        return SearchError(
+            code=SearchErrorCode.SESSION_EXPIRED,
+            message=str(exc),
+            diagnostics={"provider_session": exc.evidence.to_dict()},
+        )
     if isinstance(exc, BookingResultsTimeout):
         return SearchError(
             code=SearchErrorCode.FETCH_FAILED,
@@ -514,6 +521,7 @@ def _fetch_hotel_query_once(
                 message=f"Hotel prices are quoted in {other}, not {currency}. "
                 "Viajante does not convert.",
             ),
+            provider_session=page.provider_session,
         )
     normalized = tuple(
         _with_distance(offer, near)
@@ -548,6 +556,7 @@ def _fetch_hotel_query_once(
         resolved_place=page.resolved_place,
         place_bounds=page.place_bounds,
         page_errors=page.page_errors,
+        provider_session=page.provider_session,
     )
 
 

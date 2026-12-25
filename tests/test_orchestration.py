@@ -73,6 +73,7 @@ class ClassifyFailureTests(unittest.TestCase):
                     SearchErrorCode.BLOCKED,
                     SearchErrorCode.MARKUP_DRIFT,
                     SearchErrorCode.BROWSER_UNAVAILABLE,
+                    SearchErrorCode.SESSION_EXPIRED,
                     SearchErrorCode.DEADLINE,
                 }
             ),

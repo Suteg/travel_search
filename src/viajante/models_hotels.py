@@ -39,6 +39,41 @@ class LodgingKind(str, Enum):
     UNKNOWN = "unknown"
 
 
+class ProviderSessionState(str, Enum):
+    """What the results page itself showed about the provider account session.
+
+    ``unknown`` is not evidence of being signed in: conflicting or absent
+    indicators leave the state unknown.
+    """
+
+    SIGNED_IN = "signed_in"
+    SIGNED_OUT = "signed_out"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class ProviderSessionEvidence:
+    """Observed provider-session evidence for one fetched page.
+
+    ``seeded_state_present`` records whether a seeded browser state file
+    existed before launch; it is not proof the session was accepted.
+    ``evidence`` names the indicator kinds seen, never account details.
+    """
+
+    state: ProviderSessionState
+    seeded_state_present: bool
+    genius_observed: bool = False
+    evidence: Tuple[str, ...] = ()
+
+    def to_dict(self) -> Mapping[str, object]:
+        return {
+            "state": self.state.value,
+            "seeded_state_present": self.seeded_state_present,
+            "genius_observed": self.genius_observed,
+            "evidence": list(self.evidence),
+        }
+
+
 @dataclass(frozen=True)
 class HotelQuery:
     location: str
@@ -111,6 +146,9 @@ class HotelPage:
     place_bounds: Optional[Tuple[float, float, float, float]] = None
     search_url: Optional[str] = None
     page_errors: Tuple[SearchError, ...] = ()
+    # Observed account-session evidence (Booking only); None means the
+    # source does not report it, not that the session was signed out.
+    provider_session: Optional[ProviderSessionEvidence] = None
 
 
 HotelProvider = Literal["booking.com", "google-hotels", "skiplagged"]
@@ -214,6 +252,7 @@ class HotelQuerySuccess:
     page_errors: Tuple[SearchError, ...] = field(default=(), kw_only=True)
     resolved_place: Optional[str] = None
     place_bounds: Optional[Tuple[float, float, float, float]] = None
+    provider_session: Optional[ProviderSessionEvidence] = None
     status: Literal["ok"] = field(init=False, default="ok")
 
     def __post_init__(self) -> None:
@@ -235,6 +274,8 @@ class HotelQuerySuccess:
         }
         if self.page_errors:
             payload["page_errors"] = [error.to_dict() for error in self.page_errors]
+        if self.provider_session is not None:
+            payload["provider_session"] = self.provider_session.to_dict()
         return payload
 
 
@@ -243,15 +284,19 @@ class HotelQueryFailure:
     query: HotelQuery
     applied: AppliedHotelFilters
     error: SearchError
+    provider_session: Optional[ProviderSessionEvidence] = None
     status: Literal["error"] = field(init=False, default="error")
 
     def to_dict(self) -> Mapping[str, object]:
-        return {
+        payload: dict[str, object] = {
             "status": self.status,
             "query": self.query.to_dict(),
             "applied": self.applied.to_dict(),
             "error": self.error.to_dict(),
         }
+        if self.provider_session is not None:
+            payload["provider_session"] = self.provider_session.to_dict()
+        return payload
 
 
 HotelQueryResult = Union[HotelQuerySuccess, HotelQueryFailure]

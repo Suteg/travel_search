@@ -652,7 +652,21 @@ The `hotels` command and MCP default to Google Hotels. Without an explicit sourc
 `trip` and the Python library keep their Booking.com default. Google ratings
 use a 0–5 scale; Booking.com ratings use 0–10, so choose the threshold for your
 source. Google Hotels HTTP retries with the same 3 attempts and 8 s backoff as Booking. Booking waits up to 25 seconds for cards or a known empty state after navigation and overlays.
-A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop. Non-property titles such as `closed`
+A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop.
+Each Booking query row reports the observed account session as `provider_session`
+(`state` `signed_in`, `signed_out`, or `unknown`; `seeded_state_present`;
+`genius_observed`; and the indicator kinds seen, never account details).
+`unknown` does not prove a signed-in session. Anonymous runs persist browser
+state as `pw_state_booking_public.json` in the state directory. Placing a
+signed-in Playwright storage state at `pw_state_booking.json` in that
+directory seeds a member session: viajante loads it, and if the results page
+then proves signed out, the query fails with `session_expired` instead of
+returning public prices as member prices, and the seeded file is left
+untouched. Re-seed it, or delete it to search public prices. A
+`pw_state_booking.json` left by an older anonymous run counts as seeded, so
+delete it once if no member session was intended. Viajante never signs in or
+handles credentials.
+Non-property titles such as `closed`
 and cards tagged only as restaurants are dropped. Google returns a shortlist. A named point, a rating threshold, more than two adults,
 multiple rooms or `--top` above 18 adds a relevance page alongside the price page.
 The two pages can overlap. Use `--near LAT,LNG --sort distance` (MCP `near` and
@@ -953,6 +967,7 @@ parsed fields. The report types and JSON fields are defined in
 | `cards_unparsed` | A public Flights or Booking page loaded, but some attempted cards did not parse. Parsed rows are kept; the query is partial (`seen` and `parsed` on its `page_errors`). Every card failing stays `markup_drift`. |
 | `fetch_failed` | The request failed for another reason. |
 | `browser_unavailable` | A required browser dependency or installation is missing. |
+| `session_expired` | A seeded Booking member session state existed before launch, but the results page proved signed out. No prices are returned; re-seed the session state or delete it to search public prices. |
 
 Clocks are 24-hour `HH:MM`. Booking fetch failures dump `booking-last-failure.html` and `.txt` into the state
 directory; do not commit them.
