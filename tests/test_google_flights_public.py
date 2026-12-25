@@ -1013,6 +1013,32 @@ class SweepPolicyPinTests(unittest.TestCase):
         pages, _ = source._get_pages(client, ["https://www.google.com/travel/flights"])
         self.assertEqual((client.gets, pages[0].attempts), (2, 2))
 
+    def test_sync_and_blank_form_clear_cookies_before_the_retry(self) -> None:
+        sync = SweepHttpResponse(200, "<html></html>", "https://www.google.com/sgsync")
+        blank_html = (
+            _context()
+            + '<input aria-label="Where from? " value="">'
+            + '<input aria-label="Where to? " value="">'
+            + "<script>AF_initDataCallback({key:'ds:1',data:[[],[]]});</script>"
+        )
+        blank = SweepHttpResponse(
+            200, blank_html, "https://www.google.com/travel/flights/search"
+        )
+        for page in (sync, blank):
+            client = self._Pages(lambda _url, page=page: page)
+            client.clears = 0
+
+            def _clear(client=client):
+                client.clears += 1
+
+            client.clear_cookies_keep_consent = _clear
+            source = PublicGoogleFlightsHttpSource(
+                currency="EUR", client=client, sleep=lambda _: None
+            )
+            with self.assertRaises(GoogleFlightsMarkupError):
+                source.fetch(self.QUERY)
+            self.assertEqual((client.gets, client.clears), (2, 1))
+
     def test_a_consent_wall_is_one_attempt_on_both_paths(self) -> None:
         consent = "https://consent.google.com/m?continue=https://www.google.com/travel"
         sleeps: list[float] = []

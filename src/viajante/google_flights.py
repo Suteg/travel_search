@@ -17,7 +17,13 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 from selectolax.lexbor import LexborHTMLParser
 
-from viajante.consent import is_reject_form, restore_consent_cookies, save_consent_cookies
+from viajante.consent import (
+    clear_session_cookies_keep_consent,
+    is_reject_form,
+    restore_consent_cookies,
+    save_consent_cookies,
+    seed_socs_cookie,
+)
 from viajante.control import (
     SearchCancelled,
     SearchDeadline,
@@ -475,6 +481,7 @@ class ChromeSweepClient:
             try:
                 self._session = curl_requests.AsyncSession(**session_kw)
                 restore_consent_cookies(self._session)
+                seed_socs_cookie(self._session)
                 self._consent_lock = asyncio.Lock()
             except BaseException as exc:
                 self._error = exc
@@ -786,6 +793,14 @@ class ChromeSweepClient:
             for index, (item, job) in enumerate(zip(out, jobs, strict=True))
         ]
 
+    def clear_cookies_keep_consent(self) -> None:
+        """Drop session cookies except SOCS, on the session's own loop thread."""
+
+        async def _clear() -> None:
+            clear_session_cookies_keep_consent(self._session)
+
+        self._submit(_clear(), timeout=HTTP_TIMEOUT_SECONDS)
+
     def close(self) -> None:
         loop = getattr(self, "_loop", None)
         if loop is None or not loop.is_running():
@@ -997,6 +1012,19 @@ class GoogleFlightsHttpSource:
     def reset(self) -> None:
         if self._injected_client is None:
             reset_shared_chrome_sweep_client()
+
+    def clear_cookies_keep_consent(self) -> None:
+        """Clear the sweep session's cookies except SOCS (sync-page recovery).
+
+        An injected client without the method is left alone: tests and
+        embedders own their session.
+        """
+        client = self._injected_client
+        if client is None:
+            client = shared_chrome_sweep_client(proxy=self._proxy)
+        clear = getattr(client, "clear_cookies_keep_consent", None)
+        if callable(clear):
+            clear()
 
     def _plan_replay(
         self, client: SweepHttpClient, outcomes: Sequence[object]

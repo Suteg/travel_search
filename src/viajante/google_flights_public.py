@@ -203,6 +203,20 @@ class _SyncPage(GoogleFlightsMarkupError):
     """An intermediate Google page, with no flight context to verify."""
 
 
+class _BlankFormPage(GoogleFlightsMarkupError):
+    """The search form with both airports blank: the route never loaded."""
+
+
+def _is_blank_form(html: str) -> bool:
+    if "Where from?" not in html or "Where to?" not in html:
+        return False
+    root = page_tree(html)
+    airports = [
+        root.css_first(f'input[aria-label^="Where {side}?"]') for side in ("from", "to")
+    ]
+    return all(n is not None and n.attributes.get("value") == "" for n in airports)
+
+
 def _is_sync_page(response: SweepHttpResponse) -> bool:
     url = urlsplit(response.url)
     return (
@@ -227,7 +241,9 @@ def _response_retriable(response: SweepHttpResponse) -> bool:
         return True
     if response.stopped or not response.request_sent:
         return False
-    return response.status >= 500 or _is_sync_page(response)
+    if response.status >= 500 or _is_sync_page(response):
+        return True
+    return response.status == 200 and _is_blank_form(response.text)
 
 
 EXPLORE_URL = "https://www.google.com/travel/explore"
@@ -667,12 +683,8 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
                 self._verify_carrier_filters(html, (), trip)
                 raise NoFlightsFound() from exc
             except CompactParseMiss as exc:
-                root = page_tree(html)
-                airports = [
-                    root.css_first(f'input[aria-label^="Where {side}?"]') for side in ("from", "to")
-                ]
-                if all(n is not None and n.attributes.get("value") == "" for n in airports):
-                    raise GoogleFlightsMarkupError(
+                if _is_blank_form(html):
+                    raise _BlankFormPage(
                         "Google returned a form with both airports blank. "
                         "The route did not load. Availability is unknown."
                     ) from exc
@@ -925,8 +937,10 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
     ) -> tuple[RawFlightCard, ...]:
         try:
             return self._read_page(trip, outbound)
-        except _SyncPage:
-            pass
+        except (_SyncPage, _BlankFormPage):
+            # The sync/bot-check page sticks to the session's cookies;
+            # clearing them (SOCS kept) is what lets the retry load.
+            self.clear_cookies_keep_consent()
         except SweepTransportError:
             self.reset()
         except GoogleFlightsBlocked as exc:
@@ -970,6 +984,12 @@ class PublicGoogleFlightsHttpSource(GoogleFlightsHttpSource):
         retry = [index for index, response in enumerate(first) if _response_retriable(response)]
         if not retry:
             return first, client
+        if any(
+            _is_sync_page(first[index])
+            or (first[index].status == 200 and _is_blank_form(first[index].text))
+            for index in retry
+        ):
+            self.clear_cookies_keep_consent()
         if any(first[index].status == SWEEP_TRANSPORT_STATUS for index in retry):
             self.reset()
             client = self._ensure_client()

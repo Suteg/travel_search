@@ -14,10 +14,12 @@ from unittest.mock import patch
 from viajante.consent import (
     CONSENT_FILE,
     CONSENT_MAX_AGE_SECONDS,
+    clear_session_cookies_keep_consent,
     is_reject_form,
     restore_consent_cookies,
     save_browser_rejection,
     save_consent_cookies,
+    seed_socs_cookie,
 )
 from viajante.google_flights import ChromeSweepClient, SweepHttpResponse, _consent_form_url
 from viajante.google_hotels import GoogleHotelsSource, HotelsBlocked
@@ -305,6 +307,48 @@ class ConsentStateTests(unittest.TestCase):
         page = filter_page(_script_only_page(FORMS).encode()).decode()
         self.assertEqual(_consent_form_url(page, SCRIPT_ONLY), FORMS)
         self.assertIsNone(_consent_form_url(page, RESULTS))
+
+
+class SocsSeedAndClearTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self._env = patch.dict(os.environ, {"VIAJANTE_STATE_DIR": self._dir.name})
+        self._env.start()
+
+    def tearDown(self) -> None:
+        self._env.stop()
+        self._dir.cleanup()
+
+    def test_seed_is_sent_only_when_supplied_and_never_persisted(self) -> None:
+        session = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VIAJANTE_SOCS_COOKIE", None)
+            self.assertFalse(seed_socs_cookie(session))
+        with patch.dict(os.environ, {"VIAJANTE_SOCS_COOKIE": "seed-value"}):
+            self.assertTrue(seed_socs_cookie(session))
+        self.assertEqual(
+            [(c.name, c.value, c.domain) for c in session.cookies.jar],
+            [("SOCS", "seed-value", ".google.com")],
+        )
+        self.assertFalse((Path(self._dir.name) / CONSENT_FILE).exists())
+
+    def test_malformed_seed_fails_loudly(self) -> None:
+        session = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {"VIAJANTE_SOCS_COOKIE": "a; b"}):
+            with self.assertRaisesRegex(ValueError, "VIAJANTE_SOCS_COOKIE"):
+                seed_socs_cookie(session)
+
+    def test_clear_keeps_only_google_socs_and_reapplies_seed(self) -> None:
+        session = SimpleNamespace(cookies=FakeCookies())
+        session.cookies.set("SOCS", "reject-value", domain=".google.com")
+        session.cookies.set("NID", "identifier", domain=".google.com")
+        session.cookies.set("SOCS", "foreign", domain="evil-google.com")
+        with patch.dict(os.environ, {"VIAJANTE_SOCS_COOKIE": "seed-value"}):
+            self.assertEqual(clear_session_cookies_keep_consent(session), 2)
+        self.assertEqual(
+            [(c.name, c.value) for c in session.cookies.jar],
+            [("SOCS", "reject-value"), ("SOCS", "seed-value")],
+        )
 
 
 if __name__ == "__main__":

@@ -87,6 +87,7 @@ OFFER_KEYS = {
     "place_types",
     "class_label",
     "priced_adults",
+    "priced_child_ages",
     "provider_id",
     "distance_km",
     "photos",

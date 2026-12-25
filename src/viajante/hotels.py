@@ -554,8 +554,18 @@ def _fetch_hotel_query_once(
             ),
             provider_session=page.provider_session,
         )
+    # The card itself echoes adults only; child ages are proven by the applied
+    # party (Google echo / Booking params), so stamp them from the query.
+    child_party_applied = bool(query.child_ages) and any(
+        chip.startswith(("child_ages=", "group_children=")) for chip in applied.chips
+    )
     normalized = tuple(
-        _with_distance(offer, near)
+        _with_distance(
+            replace(offer, priced_child_ages=query.child_ages)
+            if child_party_applied
+            else offer,
+            near,
+        )
         for raw, other in zip(page.cards, others, strict=True)
         if other is None and (offer := _normalize_card(raw)) is not None
     )

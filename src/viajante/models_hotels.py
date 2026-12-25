@@ -373,6 +373,9 @@ class HotelOffer:
     place_types: Tuple[str, ...] = ()
     class_label: Optional[str] = None
     priced_adults: Optional[int] = None
+    # Child ages the provider was asked to price (echo/params verified by the
+    # source); empty when no children were in the priced party.
+    priced_child_ages: Tuple[int, ...] = ()
     provider_id: Optional[str] = None
     distance_km: Optional[float] = None
     link_context: Literal["stay", "property", "location", "none"] = "none"
@@ -415,6 +418,7 @@ class HotelOffer:
             "place_types": list(self.place_types),
             "class_label": self.class_label,
             "priced_adults": self.priced_adults,
+            "priced_child_ages": list(self.priced_child_ages),
             "provider_id": self.provider_id,
             "distance_km": self.distance_km,
             "photos": list(self.photos),

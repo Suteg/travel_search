@@ -2540,5 +2540,37 @@ class StopsCompareTests(unittest.TestCase):
         self.assertNotIn("one_stop", outcome.to_dict(currency="EUR")["stops_compare"])
 
 
+class ChildPartyThinWarningTests(unittest.TestCase):
+    def test_thin_and_empty_child_party_results_warn(self) -> None:
+        from datetime import date as _date
+
+        from viajante.models import SearchError
+        from viajante.models_flights import CHILD_PARTY_THIN_WARNING
+
+        day = _date(2027, 2, 12)
+        lap = FlightQuery("TLL", "HEL", day, adults=2, infants_on_lap=1)
+        thin = QuerySuccess(query=lap, raw_count=3, eligible_count=0, offers=(),
+                            empty_reason="provider_empty")
+        self.assertEqual(thin.warnings, (CHILD_PARTY_THIN_WARNING,))
+        self.assertEqual(thin.to_dict("EUR")["warnings"], [CHILD_PARTY_THIN_WARNING])
+        empty = QueryFailure(
+            lap, SearchError(code=SearchErrorCode.NO_RESULTS, message="none")
+        )
+        self.assertEqual(empty.warnings, (CHILD_PARTY_THIN_WARNING,))
+
+    def test_full_board_and_adults_only_do_not_warn(self) -> None:
+        from datetime import date as _date
+
+        day = _date(2027, 2, 12)
+        lap = FlightQuery("TLL", "HEL", day, adults=2, infants_on_lap=1)
+        full = QuerySuccess(query=lap, raw_count=64, eligible_count=0, offers=(),
+                            empty_reason="filtered_out")
+        self.assertEqual(full.warnings, ())
+        adults = FlightQuery("TLL", "HEL", day, adults=2)
+        thin = QuerySuccess(query=adults, raw_count=0, eligible_count=0, offers=(),
+                            empty_reason="provider_empty")
+        self.assertEqual(thin.warnings, ())
+
+
 if __name__ == "__main__":
     unittest.main()

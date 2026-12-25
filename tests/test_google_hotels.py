@@ -1092,5 +1092,39 @@ class ModuleBoundaryTests(unittest.TestCase):
             self.assertNotIn("playwright", text.casefold())
 
 
+class PricedPartyChildAgesTests(unittest.TestCase):
+    def test_label_and_json_carry_child_ages(self) -> None:
+        import contextlib
+        import io
+        from dataclasses import replace
+
+        from viajante.cli_report import _print_hotel_offer_details
+        from viajante.hotels import _fetch_hotel_query_once
+        from viajante.models import HotelPage, RawHotelCard
+
+        query = replace(QUERY, child_ages=(1, 7))
+        applied = build_applied_filters(query, currency="EUR")
+        card = RawHotelCard(
+            title="Spa Hotel", address=None, total_price="€110", rating="4.6",
+            details="", link=None, priced_adults=2,
+        )
+
+        class _Source:
+            def fetch(self, *_args):
+                return HotelPage(cards=(card,))
+
+        result = _fetch_hotel_query_once(
+            _Source(), query, applied, currency="EUR", near=None,
+            max_distance_km=None, top=3, fetch_limit=24,
+        )
+        offer = result.offers[0]
+        self.assertEqual(offer.priced_child_ages, (1, 7))
+        self.assertEqual(offer.to_dict()["priced_child_ages"], [1, 7])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _print_hotel_offer_details(offer, query=query, applied=applied)
+        self.assertIn("Priced party: 2 adult(s), child ages 1, 7", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -307,7 +307,24 @@ multi-city; it drives the browser through each leg. It was checked live once, on
 Flights (including detail), dates, flex, and explore accept `--proxy URL` (`proxy` in MCP).
 `VIAJANTE_SWEEP_MODE=standard` allows at most 8 concurrent GETs; `conservative`
 allows 2. Any other value fails before provider access. This is a local
-concurrency setting, not a provider quota guarantee. Browser detail requests have built-in pacing and run sequentially: 4.5 s plus up to 1.5 s of jitter between
+concurrency setting, not a provider quota guarantee.
+
+On an EU/EEA IP, Google's consent interstitial can serve no results at all.
+Viajante declines it and reuses the reject SOCS cookie for 30 days. To skip
+the interstitial on the very first run, supply your own SOCS value:
+`VIAJANTE_SOCS_COOKIE=<value>`. It is sent as-is and never stored; its consent
+semantics are whatever state the value encodes, so only seed a value you
+obtained yourself. A malformed value fails before provider access.
+
+When Google answers with its intermediate sync (bot-check) page or a search
+form with both airports blank, the sweep clears the session's cookies —
+keeping SOCS — and retries once. Rate limits are never retried this way.
+
+Parties with children or infants get a `child_party_thin_results` warning
+when the board is empty or thin (under 10 raw cards): Google prices such
+parties client-side and inlines fewer itineraries, sometimes none, so an
+empty result does not prove there are no flights. An adults-only search
+shows the schedule. Browser detail requests have built-in pacing and run sequentially: 4.5 s plus up to 1.5 s of jitter between
 queries, and 3 attempts with 8 s exponential backoff and jitter, with a browser reset after each failed attempt.
 No flag shortens that or parallelizes it. Progress goes to stderr. Detail uses Playwright's own Chromium user agent; do not spoof a stale
 browser UA. Flight pages block images, media, and fonts; Booking.com blocks images and media.
@@ -636,7 +653,9 @@ Children travel by age: `--child-ages 1,7` (CLI) or `child_ages: [1, 7]` (MCP
 `search_hotels`, top level or per stay) names each child aged 0-17. Google
 Hotels and Booking.com price that party; Skiplagged rejects children rather
 than dropping them. Occupancy never guarantees a cot or an extra bed, and
-`priced_adults` still counts adults only.
+`priced_adults` counts adults only; `priced_child_ages` carries the child
+ages the provider was asked to price, and the CLI priced-party line names
+both.
 
 For Google Hotels, which uses HTTP:
 

@@ -1,8 +1,16 @@
-"""Google consent cookies a new process may reuse: reject-only, consent cookie only, capped."""
+"""Google consent cookies: reject-only persistence, plus an opt-in SOCS seed.
+
+The persisted record holds only the SOCS a declined consent left behind.
+``VIAJANTE_SOCS_COOKIE`` is a user-supplied seed sent as-is and never stored:
+on an EU/EEA IP Google's consent interstitial serves no results, and a seed
+the user obtained themselves skips it on the first run. Its semantics are
+whatever consent state the value encodes; viajante does not mint one.
+"""
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -108,3 +116,47 @@ def _save(cookies: list, clock: float) -> int:
     except OSError:
         return 0
     return len(cookies)
+
+
+SOCS_SEED_ENV = "VIAJANTE_SOCS_COOKIE"
+
+
+def seed_socs_cookie(session: Any) -> bool:
+    """Send the user-supplied SOCS seed, if set. Never persisted.
+
+    A malformed value fails loudly: silently sending a truncated cookie
+    would just reproduce the consent wall it was meant to skip.
+    """
+    value = os.environ.get(SOCS_SEED_ENV, "").strip()
+    if not value:
+        return False
+    if any(ch.isspace() or ch in ";," for ch in value):
+        raise ValueError(f"{SOCS_SEED_ENV} must be a single cookie value")
+    session.cookies.set("SOCS", value, domain=".google.com", path="/")
+    return True
+
+
+def clear_session_cookies_keep_consent(session: Any) -> int:
+    """Drop every session cookie except SOCS; re-apply restore + seed.
+
+    Google's intermediate sync (bot-check) page sticks to the session's
+    cookies: retrying unchanged keeps failing, while the same request with
+    cleared cookies loads. Consent survives so the retry does not trade the
+    sync page for the consent interstitial. Returns cookies removed.
+    """
+    jar = session.cookies.jar
+    kept = [
+        cookie
+        for cookie in jar
+        if cookie.name in CONSENT_COOKIE_NAMES and _google_domain(cookie.domain or "")
+    ]
+    removed = sum(1 for _ in jar) - len(kept)
+    jar.clear()
+    for cookie in kept:
+        session.cookies.set(
+            cookie.name, cookie.value, domain=cookie.domain, path=cookie.path or "/"
+        )
+    if not kept:
+        restore_consent_cookies(session)
+    seed_socs_cookie(session)
+    return removed

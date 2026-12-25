@@ -814,6 +814,28 @@ class Recommendation:
         return payload
 
 
+# Google prices child/infant parties client-side, so the public page inlines
+# fewer itineraries for them than for adults alone — sometimes none, even on
+# routes with flights. Below this many raw cards the board is thin enough
+# that the absence of a fare proves nothing.
+THIN_CHILD_PARTY_RAW_LIMIT = 10
+
+CHILD_PARTY_THIN_WARNING = (
+    "child_party_thin_results: Google prices parties with children or infants "
+    "client-side and the page inlines fewer itineraries for them, sometimes "
+    "none. An empty or thin result here does not mean there are no flights; "
+    "an adults-only search shows the schedule."
+)
+
+
+def _child_party_warnings(query: Trip, raw_count: int | None) -> Tuple[str, ...]:
+    if not (query.children or query.infants_in_seat or query.infants_on_lap):
+        return ()
+    if raw_count is not None and raw_count >= THIN_CHILD_PARTY_RAW_LIMIT:
+        return ()
+    return (CHILD_PARTY_THIN_WARNING,)
+
+
 @dataclass(frozen=True)
 class QuerySuccess:
     query: Trip
@@ -829,6 +851,7 @@ class QuerySuccess:
     nearby_dates: Optional[NearbyDates] = None
     price_insight: Optional[PriceInsight] = None
     price_insight_error: Optional[Literal["markup_drift"]] = None
+    warnings: Tuple[str, ...] = ()
     status: Literal["ok"] = field(init=False, default="ok")
 
     def __post_init__(self) -> None:
@@ -842,6 +865,10 @@ class QuerySuccess:
             raise ValueError("price_insight_error must be markup_drift")
         if self.price_insight is not None and self.price_insight_error is not None:
             raise ValueError("price_insight_error applies only when price_insight is absent")
+        if not self.warnings:
+            object.__setattr__(
+                self, "warnings", _child_party_warnings(self.query, self.raw_count)
+            )
 
     def to_dict(self, currency: str) -> Mapping[str, object]:
         query = dict(self.query.to_dict())
@@ -876,6 +903,8 @@ class QuerySuccess:
         )
         _put_present(payload, "price_insight_error", self.price_insight_error)
         _put_present(payload, "empty_reason", self.empty_reason)
+        if self.warnings:
+            payload["warnings"] = list(self.warnings)
         if self.nearby_dates is not None:
             payload["nearby_dates"] = self.nearby_dates.to_dict()
         return payload
@@ -887,7 +916,14 @@ class QueryFailure:
     error: SearchError
     google_flights_url: Optional[str] = None
     nearby_dates: Optional[NearbyDates] = None
+    warnings: Tuple[str, ...] = ()
     status: Literal["error"] = field(init=False, default="error")
+
+    def __post_init__(self) -> None:
+        # A provider-empty answer for a child party is the thin-board case:
+        # it must not be read as "no flights on this route".
+        if not self.warnings and self.error.code == SearchErrorCode.NO_RESULTS:
+            object.__setattr__(self, "warnings", _child_party_warnings(self.query, None))
 
     def to_dict(self) -> Mapping[str, object]:
         query = dict(self.query.to_dict())
@@ -898,6 +934,8 @@ class QueryFailure:
             "query": query,
             "error": self.error.to_dict(),
         }
+        if self.warnings:
+            payload["warnings"] = list(self.warnings)
         if self.nearby_dates is not None:
             payload["nearby_dates"] = self.nearby_dates.to_dict()
         return payload

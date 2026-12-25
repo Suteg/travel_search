@@ -389,6 +389,8 @@ def _print_flight_limits(result: QuerySuccess) -> None:
             print("  scope_bound: public_page_outbound_limit 8")
     if result.price_insight_error:
         print(f"  price_insight_error: {result.price_insight_error}")
+    for warning in result.warnings:
+        print(f"  warning: {warning}")
     _print_page_errors(result.page_errors)
 
 
@@ -437,6 +439,8 @@ def _print_report(report, *, sort: FlightSort = "ranked") -> None:
                 _print_nearby_dates(result.nearby_dates, currency)
         elif isinstance(result, QueryFailure):
             print(f"  ERROR: {result.error.message}")
+            for warning in result.warnings:
+                print(f"  warning: {warning}")
             _print_google_flights_url(query_url, indent="  ")
             if result.nearby_dates is not None:
                 _print_nearby_dates(result.nearby_dates, currency)
@@ -534,7 +538,11 @@ def _print_hotel_offer_details(
     if offer.priced_adults is None:
         print("    Priced party: unverified; confirm the total for the requested occupancy")
     else:
-        print(f"    Priced party: {offer.priced_adults} adult(s)")
+        party = f"{offer.priced_adults} adult(s)"
+        if offer.priced_child_ages:
+            ages = ", ".join(str(age) for age in offer.priced_child_ages)
+            party += f", child ages {ages}"
+        print(f"    Priced party: {party}")
     if offer.link:
         print(
             f"    Link context: {offer.link_context}; no guarantee of current price or availability"
