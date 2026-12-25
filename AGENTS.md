@@ -384,7 +384,11 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
 - `google-consent.json` in that state dir holds only the Google-domain cookies a
   declined consent (reject) left behind. Accepted consent is never stored. It
   expires after 30 days and is ignored when unreadable. Do not extend it to accept
-  or non-Google cookies.
+  or non-Google cookies. One opt-in exception, off by default:
+  `VIAJANTE_GOOGLE_COOKIES_FILE` names a user-exported JSON cookie file (Playwright
+  storage_state or bare list); sweep loads its `.google.com` cookies — identifiers
+  included — and writes refreshed values back atomically 0600. A set-but-bad file
+  fails before network; values are never logged.
 - Do not commit `booking-last-failure.html` / `.txt`, scraped caches, CSVs, personal
   trip scripts or routes, reservation data, browser session files, or paths from a
   private repository. An origin-specific fare table is not allowed.

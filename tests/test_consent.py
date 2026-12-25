@@ -14,8 +14,11 @@ from unittest.mock import patch
 from viajante.consent import (
     CONSENT_FILE,
     CONSENT_MAX_AGE_SECONDS,
+    GOOGLE_COOKIES_FILE_ENV,
     clear_session_cookies_keep_consent,
     is_reject_form,
+    load_google_cookie_seed,
+    persist_google_cookie_seed,
     restore_consent_cookies,
     save_browser_rejection,
     save_consent_cookies,
@@ -349,6 +352,98 @@ class SocsSeedAndClearTests(unittest.TestCase):
             [(c.name, c.value) for c in session.cookies.jar],
             [("SOCS", "reject-value"), ("SOCS", "seed-value")],
         )
+
+
+class GoogleCookieSeedTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.path = Path(self._dir.name) / "google-cookies.json"
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def _write(self, payload: object) -> None:
+        self.path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_unset_env_is_noop_default_unchanged(self) -> None:
+        session = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(GOOGLE_COOKIES_FILE_ENV, None)
+            self.assertEqual(load_google_cookie_seed(session), 0)
+            self.assertEqual(persist_google_cookie_seed(session), 0)
+        self.assertEqual(session.cookies.jar, [])
+
+    def test_load_storage_state_filters_domains_and_expired(self) -> None:
+        self._write(
+            {
+                "cookies": [
+                    {"name": "SOCS", "value": "s", "domain": ".google.com", "path": "/"},
+                    {
+                        "name": "__Secure-ENID",
+                        "value": "e",
+                        "domain": ".google.com",
+                        "path": "/",
+                        "expires": NOW + 1000,
+                    },
+                    {"name": "OTZ", "value": "o", "domain": "www.google.com", "path": "/"},
+                    {"name": "X", "value": "x", "domain": "evil-google.com", "path": "/"},
+                    {
+                        "name": "OLD",
+                        "value": "old",
+                        "domain": ".google.com",
+                        "path": "/",
+                        "expires": NOW - 1,
+                    },
+                ],
+                "origins": [],
+            }
+        )
+        session = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {GOOGLE_COOKIES_FILE_ENV: str(self.path)}):
+            self.assertEqual(load_google_cookie_seed(session, now=NOW), 3)
+        self.assertEqual(
+            [c.name for c in session.cookies.jar], ["SOCS", "__Secure-ENID", "OTZ"]
+        )
+
+    def test_load_bare_list(self) -> None:
+        self._write([{"name": "SOCS", "value": "s", "domain": ".google.com"}])
+        session = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {GOOGLE_COOKIES_FILE_ENV: str(self.path)}):
+            self.assertEqual(load_google_cookie_seed(session), 1)
+
+    def test_bad_file_fails_loudly_without_values(self) -> None:
+        session = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {GOOGLE_COOKIES_FILE_ENV: str(self.path)}):
+            with self.assertRaisesRegex(ValueError, GOOGLE_COOKIES_FILE_ENV):
+                load_google_cookie_seed(session)  # missing file
+            self.path.write_text("{not json", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "not valid JSON"):
+                load_google_cookie_seed(session)
+            self._write({"cookies": [{"name": "SOCS", "domain": ".google.com"}]})
+            with self.assertRaisesRegex(ValueError, "without a value") as caught:
+                load_google_cookie_seed(session)
+            self.assertNotIn("secret", str(caught.exception))
+            self._write({"cookies": [{"name": "X", "value": "v", "domain": "example.com"}]})
+            with self.assertRaisesRegex(ValueError, "no usable Google cookies"):
+                load_google_cookie_seed(session)
+
+    def test_persist_roundtrip_0600(self) -> None:
+        self._write([{"name": "SOCS", "value": "s", "domain": ".google.com"}])
+        session = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {GOOGLE_COOKIES_FILE_ENV: str(self.path)}):
+            load_google_cookie_seed(session)
+            session.cookies.set("__Secure-ENID", "rotated", domain=".google.com")
+            session.cookies.set("X", "x", domain="example.com")
+            self.assertEqual(persist_google_cookie_seed(session), 2)
+        self.assertEqual(oct(self.path.stat().st_mode & 0o777), "0o600")
+        payload = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [(c["name"], c["value"]) for c in payload["cookies"]],
+            [("SOCS", "s"), ("__Secure-ENID", "rotated")],
+        )
+        fresh = SimpleNamespace(cookies=FakeCookies())
+        with patch.dict(os.environ, {GOOGLE_COOKIES_FILE_ENV: str(self.path)}):
+            self.assertEqual(load_google_cookie_seed(fresh), 2)
 
 
 if __name__ == "__main__":

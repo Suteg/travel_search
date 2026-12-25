@@ -323,6 +323,36 @@ the interstitial on the very first run, supply your own SOCS value:
 semantics are whatever state the value encodes, so only seed a value you
 obtained yourself. A malformed value fails before provider access.
 
+Stronger opt-in: `VIAJANTE_GOOGLE_COOKIES_FILE=<path>` points at a JSON file
+of Google cookies exported from a browser profile you consented in by hand.
+Sweep loads every `.google.com` cookie before the first request and writes
+refreshed values back atomically (0600) after each exchange, so Google sees
+a returning browser — including identifier cookies such as
+`__Secure-ENID` — instead of a stranger that draws sync pages and 429s.
+Unset, nothing changes: only the reject SOCS is ever stored. Accepted
+formats: a Playwright `storage_state` object (`{"cookies": [...]}`) or a
+bare list of `{name, value, domain, path, expires}` objects. A set-but-bad
+file fails before provider access; cookie values are never logged. The
+file is session material: keep it 0600 and out of backups.
+
+Export recipe: launch Chrome with a dedicated profile and a debugging
+port, open a Google Flights search, give the consents by hand, then dump
+the storage state over CDP:
+
+```bash
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-viajante \
+  "https://www.google.com/travel/flights"
+python3 - <<'PY'
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp("http://localhost:9222")
+    browser.contexts[0].storage_state(path="google-cookies.json")
+PY
+chmod 600 google-cookies.json
+VIAJANTE_GOOGLE_COOKIES_FILE=$PWD/google-cookies.json viajante flights ...
+```
+
 When Google answers with its intermediate sync (bot-check) page or a search
 form with both airports blank, the sweep clears the session's cookies —
 keeping SOCS — and retries once. Rate limits are never retried this way.

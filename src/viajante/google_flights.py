@@ -20,6 +20,8 @@ from selectolax.lexbor import LexborHTMLParser
 from viajante.consent import (
     clear_session_cookies_keep_consent,
     is_reject_form,
+    load_google_cookie_seed,
+    persist_google_cookie_seed,
     restore_consent_cookies,
     save_consent_cookies,
     seed_socs_cookie,
@@ -482,6 +484,7 @@ class ChromeSweepClient:
                 self._session = curl_requests.AsyncSession(**session_kw)
                 restore_consent_cookies(self._session)
                 seed_socs_cookie(self._session)
+                load_google_cookie_seed(self._session)
                 self._consent_lock = asyncio.Lock()
             except BaseException as exc:
                 self._error = exc
@@ -577,6 +580,9 @@ class ChromeSweepClient:
             response = await send()
             _raise_if_cancelled(cancel_event)
         out = _as_sweep_response(response)
+        # Opt-in full cookie seed: keep identifier rotation (ENID) alive.
+        if getattr(self, "_session", None) is not None:
+            persist_google_cookie_seed(self._session)
         # ponytail: a proxy is another egress IP, so its limit does not pause direct searches.
         if self._proxied:
             return out

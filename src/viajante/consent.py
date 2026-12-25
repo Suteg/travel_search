@@ -1,10 +1,17 @@
-"""Google consent cookies: reject-only persistence, plus an opt-in SOCS seed.
+"""Google consent cookies: reject-only persistence, plus opt-in seeds.
 
 The persisted record holds only the SOCS a declined consent left behind.
 ``VIAJANTE_SOCS_COOKIE`` is a user-supplied seed sent as-is and never stored:
 on an EU/EEA IP Google's consent interstitial serves no results, and a seed
 the user obtained themselves skips it on the first run. Its semantics are
 whatever consent state the value encodes; viajante does not mint one.
+
+``VIAJANTE_GOOGLE_COOKIES_FILE`` is the stronger opt-in: a JSON file of
+Google cookies exported from a browser profile the user consented in by
+hand (SOCS plus identifiers such as ``__Secure-ENID``). Sweep loads them
+before the first request and writes refreshed values back, so Google sees
+a returning browser instead of a stranger. Unset, nothing changes: the
+SOCS-only privacy default stands.
 """
 
 from __future__ import annotations
@@ -118,6 +125,112 @@ def _save(cookies: list, clock: float) -> int:
     return len(cookies)
 
 
+GOOGLE_COOKIES_FILE_ENV = "VIAJANTE_GOOGLE_COOKIES_FILE"
+
+
+def _google_cookies_path() -> Optional[Path]:
+    raw = os.environ.get(GOOGLE_COOKIES_FILE_ENV, "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+def _seed_entries(payload: Any) -> list:
+    """Cookie entries from a Playwright storage_state or a bare list."""
+    if isinstance(payload, dict) and isinstance(payload.get("cookies"), list):
+        return payload["cookies"]
+    if isinstance(payload, list):
+        return payload
+    raise ValueError(
+        f"{GOOGLE_COOKIES_FILE_ENV} must hold a Playwright storage_state "
+        "object or a list of cookie objects"
+    )
+
+
+def load_google_cookie_seed(session: Any, *, now: Optional[float] = None) -> int:
+    """Load every Google cookie from the opt-in seed file into the jar.
+
+    Unset env: no-op, the SOCS-only default stands. A set-but-bad file
+    fails loudly before any network work; values never appear in errors.
+    Non-Google and expired entries are skipped, not sent.
+    """
+    path = _google_cookies_path()
+    if path is None:
+        return 0
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"{GOOGLE_COOKIES_FILE_ENV} is unreadable: {path}") from exc
+    except ValueError as exc:
+        raise ValueError(f"{GOOGLE_COOKIES_FILE_ENV} is not valid JSON: {path}") from exc
+    clock = time.time() if now is None else now
+    loaded = 0
+    for item in _seed_entries(payload):
+        if not isinstance(item, dict):
+            raise ValueError(f"{GOOGLE_COOKIES_FILE_ENV} holds a non-object cookie entry")
+        name, value, domain = item.get("name"), item.get("value"), item.get("domain")
+        if not (isinstance(name, str) and name and isinstance(domain, str)):
+            raise ValueError(f"{GOOGLE_COOKIES_FILE_ENV} holds a cookie without name/domain")
+        if not _google_domain(domain):
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"{GOOGLE_COOKIES_FILE_ENV} holds a cookie without a value")
+        expires = item.get("expires")
+        if isinstance(expires, (int, float)) and 0 < expires <= clock:
+            continue
+        path_value = item.get("path")
+        session.cookies.set(
+            name,
+            value,
+            domain=domain,
+            path=path_value if isinstance(path_value, str) and path_value else "/",
+        )
+        loaded += 1
+    if not loaded:
+        raise ValueError(f"{GOOGLE_COOKIES_FILE_ENV} holds no usable Google cookies: {path}")
+    return loaded
+
+
+def persist_google_cookie_seed(session: Any) -> int:
+    """Write refreshed Google cookies back to the seed file, atomically 0600.
+
+    No-op when the env is unset. The file is session material: temp file
+    beside the target, chmod 0600, rename over it.
+    """
+    path = _google_cookies_path()
+    if path is None:
+        return 0
+    cookies = [
+        {
+            "name": cookie.name,
+            "value": cookie.value,
+            "domain": cookie.domain,
+            "path": cookie.path or "/",
+            "expires": cookie.expires,
+        }
+        for cookie in session.cookies.jar
+        if isinstance(cookie.value, str) and _google_domain(cookie.domain or "")
+    ]
+    if not cookies:
+        return 0
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(
+        dir=path.parent, prefix=path.name + ".", delete=False, mode="w", encoding="utf-8"
+    )
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            os.chmod(tmp, 0o600)
+            stream.write(json.dumps({"cookies": cookies}, indent=2, ensure_ascii=False))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return len(cookies)
+
+
 SOCS_SEED_ENV = "VIAJANTE_SOCS_COOKIE"
 
 
@@ -159,4 +272,7 @@ def clear_session_cookies_keep_consent(session: Any) -> int:
     if not kept:
         restore_consent_cookies(session)
     seed_socs_cookie(session)
+    # An opt-in full seed is the returning-browser identity; clearing it
+    # away would defeat the seed, so reload it after the clear.
+    load_google_cookie_seed(session)
     return removed
