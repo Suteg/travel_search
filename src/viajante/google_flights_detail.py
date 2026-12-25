@@ -392,7 +392,16 @@ def _multi_identity(card: RawFlightCard) -> tuple[object, ...]:
 
 
 def _multi_row_index(board: Sequence[tuple[int, RawFlightCard]], wanted: RawFlightCard) -> int:
-    """DOM index of the unique board row matching the complete owned identity."""
+    """DOM index of the board row matching the complete owned identity.
+
+    Google repeats the same journey in several sections (Best / Top /
+    Other), so identical identity rows are normal, not ambiguity: rows
+    that also agree on arrival, airline and price are the same journey
+    and any of them is the same click. Price separates genuinely
+    different offers of one journey. Fail closed only when no row
+    matches the wanted price, i.e. the offers are indistinguishable
+    from the wanted one yet priced differently.
+    """
     identity = _multi_identity(wanted)
     matches = []
     for index, card in board:
@@ -401,14 +410,37 @@ def _multi_row_index(board: Sequence[tuple[int, RawFlightCard]], wanted: RawFlig
         except GoogleFlightsMarkupError:
             continue
         if same:
-            matches.append(index)
-    if len(matches) > 1:
-        raise GoogleFlightsMarkupError("The selected journey is ambiguous on the reloaded board.")
+            matches.append((index, card))
     if not matches:
         raise GoogleFlightsMarkupError(
             "The selected journey no longer appears on the reloaded board."
         )
-    return matches[0]
+    if len(matches) == 1:
+        return matches[0][0]
+    # Secondary identity: arrival clock and airline, when the wanted
+    # card carries them and at least one match agrees.
+    arrival = normalize_clock(wanted.arrival)
+    if arrival is not None:
+        narrowed = [(i, c) for i, c in matches if normalize_clock(c.arrival) == arrival]
+        if narrowed:
+            matches = narrowed
+    if wanted.airline:
+        narrowed = [
+            (i, c)
+            for i, c in matches
+            if (c.airline or "").casefold() == wanted.airline.casefold()
+        ]
+        if narrowed:
+            matches = narrowed
+    if len(matches) == 1:
+        return matches[0][0]
+    wanted_price = parse_price(wanted.price)
+    if wanted_price is not None:
+        priced = [(i, c) for i, c in matches if parse_price(c.price) == wanted_price]
+        if priced:
+            # Same journey, same price (section duplicates): equivalent.
+            return priced[0][0]
+    raise GoogleFlightsMarkupError("The selected journey is ambiguous on the reloaded board.")
 
 
 def parse_flight_cards(html: str) -> tuple[RawFlightCard, ...]:

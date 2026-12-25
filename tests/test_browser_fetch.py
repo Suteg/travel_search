@@ -154,6 +154,16 @@ class BrowserFetchTests(unittest.TestCase):
         )
         self.assertEqual(len(cards[0].legs), 2)
 
+    def test_duplicate_outbound_rows_best_and_other_sections(self):
+        row = ("TLL", "HEL", "AY", "1028", OUT, [21, 10], [21, 45], 297)
+        first = _board([row, row])  # same journey in Best and Other
+        last = _board([("HEL", "TLL", "AY", "1019", BACK, [11, 0], [11, 30], 297)])
+        page = _Page([first, last])
+        trip = RoundTrip("TLL", "HEL", OUT, BACK, adults=2, infants_on_lap=1)
+        cards = _source(page).fetch(trip)
+        self.assertTrue(cards)
+        self.assertEqual(cards[0].price, "€297")
+
     def test_outbound_candidates_bounded_to_eight_clicks(self):
         rows = [
             ("TLL", "HEL", "AY", str(1000 + i), OUT, [8 + i, 0], [8 + i, 35], 200 + i)

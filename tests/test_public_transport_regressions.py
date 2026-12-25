@@ -462,8 +462,20 @@ class PublicTransportRegressions(unittest.TestCase):
         card = parse_flight_cards(
             _multi_board_html([("LHR", "JFK", "AA", "103", "20991114", "10:15 AM", "£500")])
         )[0]
+        # Section duplicates (Best/Other) of one journey at one price are
+        # the same click, not ambiguity.
+        self.assertEqual(_multi_row_index([(0, card), (1, card)], card), 0)
+        # Same journey offered at two prices: the wanted price selects.
+        self.assertEqual(
+            _multi_row_index([(0, replace(card, price="£600")), (1, card)], card), 1
+        )
+        # No row at the wanted price: indistinguishable yet priced
+        # differently, fail closed.
         with self.assertRaisesRegex(GoogleFlightsMarkupError, "ambiguous"):
-            _multi_row_index([(0, card), (1, replace(card, price="£600"))], card)
+            _multi_row_index(
+                [(0, replace(card, price="£600")), (1, replace(card, price="£700"))],
+                card,
+            )
         with self.assertRaisesRegex(GoogleFlightsMarkupError, "incomplete"):
             _multi_row_index([(0, card)], replace(card, departure=None))
         with self.assertRaisesRegex(GoogleFlightsMarkupError, "incomplete"):
