@@ -157,6 +157,8 @@ def build_applied_filters(
     return AppliedHotelFilters(
         chips=tuple(chips),
         url=f"{BOOKING_SEARCH_URL}?{urlencode(params)}",
+        # Google-only filters have no Booking mapping yet; never drop them silently.
+        not_applied=query.google_only_filters(),
         url_context="stay",
     )
 

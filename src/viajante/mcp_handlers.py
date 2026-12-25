@@ -884,6 +884,11 @@ def _hotel_queries(
     min_rating: Optional[float],
     entire_home: bool,
     free_cancellation: bool,
+    property_types: Optional[Sequence[str]] = None,
+    star_classes: Optional[Sequence[int]] = None,
+    amenities: Optional[Sequence[str]] = None,
+    min_nightly_price: Optional[float] = None,
+    max_nightly_price: Optional[float] = None,
 ) -> tuple[HotelQuery, ...]:
     if stays is None:
         specs: Sequence[Mapping[str, object]] = (
@@ -923,6 +928,11 @@ def _hotel_queries(
                 min_rating=min_rating,
                 entire_home=entire_home,
                 free_cancellation=free_cancellation,
+                property_types=tuple(property_types or ()),
+                star_classes=tuple(star_classes or ()),
+                amenities=tuple(amenities or ()),
+                min_nightly_price=min_nightly_price,
+                max_nightly_price=max_nightly_price,
             )
         )
     return tuple(queries)
@@ -949,6 +959,11 @@ def search_hotels_tool(
     min_rating: Optional[float] = None,
     entire_home: bool = False,
     free_cancellation: bool = True,
+    property_types: Optional[Sequence[str]] = None,
+    star_classes: Optional[Sequence[int]] = None,
+    amenities: Optional[Sequence[str]] = None,
+    min_nightly_price: Optional[float] = None,
+    max_nightly_price: Optional[float] = None,
     source: HotelSourceName = "google",
     currency: Optional[str] = None,
     stays: Optional[Sequence[Mapping[str, object]]] = None,
@@ -972,6 +987,11 @@ def search_hotels_tool(
         min_rating=min_rating,
         entire_home=entire_home,
         free_cancellation=free_cancellation,
+        property_types=property_types,
+        star_classes=star_classes,
+        amenities=amenities,
+        min_nightly_price=min_nightly_price,
+        max_nightly_price=max_nightly_price,
     )
     near_point = validate_near(_near_point(near))
     validate_hotel_sort(sort, near_point)
@@ -1063,6 +1083,11 @@ def search_trip_tool(
     min_rating: Optional[float] = None,
     entire_home: bool = False,
     free_cancellation: bool = True,
+    property_types: Optional[Sequence[str]] = None,
+    star_classes: Optional[Sequence[int]] = None,
+    amenities: Optional[Sequence[str]] = None,
+    min_nightly_price: Optional[float] = None,
+    max_nightly_price: Optional[float] = None,
     source: HotelSourceName = "google",
     nearby: bool = False,
     deadline_seconds: Optional[float] = None,
@@ -1110,6 +1135,11 @@ def search_trip_tool(
         min_rating=min_rating,
         entire_home=entire_home,
         free_cancellation=free_cancellation,
+        property_types=tuple(property_types or ()),
+        star_classes=tuple(star_classes or ()),
+        amenities=tuple(amenities or ()),
+        min_nightly_price=min_nightly_price,
+        max_nightly_price=max_nightly_price,
     )
     report = _with_search_lock(
         lambda: search_trip(

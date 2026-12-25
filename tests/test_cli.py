@@ -1475,6 +1475,53 @@ class HotelCliTests(unittest.TestCase):
                     ),
                 )
 
+    def test_google_hotel_filter_flags_build_the_query(self) -> None:
+        with patch("viajante.cli.search_hotels", return_value=_sample_hotel_report()) as search:
+            with patch("viajante.cli._print_hotel_report"):
+                code = main(
+                    [
+                        "hotels",
+                        "Prague",
+                        "2026-12-04",
+                        "2026-12-07",
+                        "--currency",
+                        "EUR",
+                        "--source",
+                        "google",
+                        "--amenities",
+                        "pool,spa",
+                        "--star-classes",
+                        "4,5",
+                        "--property-types",
+                        "hotel,spa_hotel",
+                        "--min-nightly-price",
+                        "50",
+                        "--max-nightly-price",
+                        "250",
+                    ]
+                )
+        self.assertEqual(code, 0)
+        query = search.call_args[0][0][0]
+        self.assertEqual(query.amenities, ("pool", "spa"))
+        self.assertEqual(query.star_classes, (4, 5))
+        self.assertEqual(query.property_types, ("hotel", "spa_hotel"))
+        self.assertEqual((query.min_nightly_price, query.max_nightly_price), (50.0, 250.0))
+        with patch("viajante.cli.search_hotels") as search:
+            code = main(
+                [
+                    "hotels",
+                    "Prague",
+                    "2026-12-04",
+                    "2026-12-07",
+                    "--currency",
+                    "EUR",
+                    "--star-classes",
+                    "four",
+                ]
+            )
+        self.assertEqual(code, 1)
+        search.assert_not_called()
+
     def test_compare_cancellation_builds_two_queries(self) -> None:
         with patch("viajante.cli.search_hotels", return_value=_sample_hotel_report()) as search:
             with patch("viajante.cli._print_hotel_report"):

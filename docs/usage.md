@@ -664,6 +664,43 @@ On Booking.com, `--compare-cancellation` runs two sequential searches, with
 and without that requirement. It skips the price comparison if either search
 fails.
 
+Google Hotels filters (MCP `search_hotels`/`search_trip` take the same names
+without the dashes):
+
+```bash
+viajante hotels Haapsalu 2027-01-03 2027-01-05 --currency EUR --source google \
+  --amenities pool,spa --star-classes 4 --min-rating 4 \
+  --property-types hotel,spa_hotel --max-nightly-price 250
+```
+
+`--amenities` (parking, indoor_pool, outdoor_pool, pool, gym, restaurant,
+breakfast, spa, beach, kid_friendly, bar, pet_friendly, room_service, wifi,
+air_conditioned, all_inclusive, wheelchair, ev_charger), `--star-classes`
+(1–5) and `--min-nightly-price`/`--max-nightly-price` (whole currency units,
+on Google's nightly basis, so a stay total can still differ by taxes and
+fees) are sent to Google, and the returned page must echo each one or the
+search fails as `markup_drift` instead of returning unfiltered rows. A card
+silent on amenities or star class is `filter applied; card silent`, not
+per-card proof. `--min-rating` on Google also sends Google's coarse
+guest-rating threshold (3.5, 4.0 or 4.5, the loosest one at or below the
+request) and keeps the exact threshold as a local check, so an unknown
+rating never passes. `--property-types` subtypes check locally against the
+observed `place_types` tags because no server encoding for them is proven:
+the hotel catalog is hotel, resort, hostel, motel, bed_and_breakfast, inn,
+aparthotel, spa_hotel, beach_hotel, boutique_hotel, ryokan, other; with
+`--entire-home` it is apartment, house, villa, cabin, chalet, cottage,
+bungalow, holiday_village, houseboat, other. An unknown type never passes a
+subtype filter, and `other` means the observed tags name no catalog subtype.
+Cards that carry no type tags are therefore excluded, so on a page without
+them a subtype filter can empty the list; that is `filtered_out`, not proof
+that no such property exists.
+Booking.com and Skiplagged have no mapping for these Google filters yet, so
+they stamp each requested one in `applied.not_applied` and return rows
+unfiltered by it rather than dropping it silently. Applied chips name what
+actually ran (`amenities=…`, `star_class=…`, `guest_rating>=…`,
+`min_rating_local=…`, `property_types_local=…`, `nightly_price=…`); a
+`url_omits=…` chip means the search URL does not reproduce that local check.
+
 Requested filters, applied filters, and property details are reported
 separately. If a free-cancellation filter was applied but the property card
 does not state cancellation terms, the output says `filter applied; card
@@ -684,7 +721,9 @@ room/capacity fields require unit evidence. Known priced-party mismatches and
 insufficient single-unit capacity are excluded; unknown occupancy remains
 unverified. Check finalist room rates, sleeping layout, total and cancellation.
 
-Google entity and search URLs reproduce dates, adults, rooms and currency.
+Google entity and search URLs reproduce dates, adults, rooms, currency and
+the server-side filters above, except any local check named by a
+`url_omits` chip.
 `link_context` and `applied.url_context` state whether a link identifies a
 stay, property, location or none. A stay context does not guarantee the quoted
 price or availability. `verify_answer` checks provenance, not link reachability.

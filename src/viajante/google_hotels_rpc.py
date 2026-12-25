@@ -11,6 +11,7 @@ from viajante.google_flights_page import callback_data, page_tree
 from viajante.google_flights_rpc import first_wrb_data
 from viajante.google_hotels_url import hotel_search_text
 from viajante.models import FETCH_LANGUAGE, HotelPage, HotelQuery, RawHotelCard
+from viajante.models_hotels import GOOGLE_HOTEL_AMENITY_IDS, guest_rating_filter
 
 HOTELS_RPC_URL = "https://www.google.com/_/TravelFrontendUi/data/batchexecute"
 HOTELS_RPC_ID = "AtySUc"
@@ -59,6 +60,12 @@ class HotelsBlocked(Exception):
         self.retry_until = retry_until
 
 
+def _nightly_price_slot(query: HotelQuery) -> list[Any]:
+    low = [None, int(query.min_nightly_price)] if query.min_nightly_price is not None else None
+    high = [None, int(query.max_nightly_price)] if query.max_nightly_price is not None else None
+    return [low, high, 1]
+
+
 def build_hotels_inner(
     query: HotelQuery,
     *,
@@ -78,9 +85,11 @@ def build_hotels_inner(
         [None, 0],
     ]
     extras = _occupancy_extras(query)
+    # Slot 2 stays empty: no owned subtype encoding is proven, so property
+    # subtypes filter locally on observed place_types instead of guessing.
     filter_details = [
-        None,
-        None,
+        [GOOGLE_HOTEL_AMENITY_IDS[name] for name in query.amenities] or None,
+        list(query.star_classes) or None,
         None,
         1 if query.free_cancellation else None,
         sort,
@@ -88,12 +97,16 @@ def build_hotels_inner(
         currency,
         None,
     ]
+    filters_record: list[Any] = [filter_details, None, [], _nightly_price_slot(query)]
+    rating = guest_rating_filter(query.min_rating)
+    if rating is not None:
+        filters_record.append(rating[1])
     search_params = [
         _PROPERTY_VACATION_RENTALS if query.entire_home else _PROPERTY_HOTELS,
         extras,
         [None, dates_slot],
         None,
-        [filter_details, None, [], [None, None, 1]],
+        filters_record,
     ]
     return [f"{query.location} hotels", search_params, list(_REQUEST_META)]
 
@@ -145,6 +158,66 @@ def _search_words(value: str) -> list[str]:
     return re.findall(r"\w+", value.casefold())
 
 
+def _slot(value: Any, index: int) -> Any:
+    if isinstance(value, list) and index < len(value):
+        return value[index]
+    return None
+
+
+def _echo_ids(value: Any) -> Optional[list[int]]:
+    """Sorted filter IDs from an echo slot; None when the shape is unreadable."""
+    if value is None:
+        return []
+    if isinstance(value, list) and all(
+        isinstance(item, int) and not isinstance(item, bool) for item in value
+    ):
+        return sorted(value)
+    return None
+
+
+def _echo_price_bound(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, list):
+        value = _slot(value, 1)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    return object()  # unreadable: never equals a sent bound
+
+
+def _filters_echoed(record: Any, expected: list[Any]) -> bool:
+    """Every sent filter echoed as sent; a missing or different echo is drift.
+
+    Unsent filters must echo empty/default too: a page that applied a filter
+    nobody asked for did not run the requested search.
+    """
+    if not isinstance(record, list):
+        return False
+    filters, expected_filters = _slot(record, 0), expected[0]
+    if not isinstance(filters, list):
+        return False
+    if _echo_ids(_slot(filters, 0)) != _echo_ids(expected_filters[0]):
+        return False
+    if _echo_ids(_slot(filters, 1)) != _echo_ids(expected_filters[1]):
+        return False
+    if _slot(filters, 3) != expected_filters[3]:
+        return False
+    if _slot(filters, 6) != expected_filters[6]:
+        return False
+    price, expected_price = _slot(record, 3), expected[3]
+    if expected_price[0] is not None or expected_price[1] is not None:
+        if not isinstance(price, list):
+            return False
+        # Only sent bounds are checked: an unsent bound may echo Google's
+        # default slider range, which is not a filter anyone applied.
+        for index in (0, 1):
+            if expected_price[index] is not None and _echo_price_bound(
+                _slot(price, index)
+            ) != _echo_price_bound(expected_price[index]):
+                return False
+    return _slot(record, 4) == _slot(expected, 4)
+
+
 def parse_public_stay(html: str, query: HotelQuery, currency: str) -> HotelPage:
     """Read the public search page only when it echoes the requested stay."""
     for script in page_tree(html).css("script"):
@@ -160,15 +233,13 @@ def parse_public_stay(html: str, query: HotelQuery, currency: str) -> HotelPage:
     dates = expected[2][1][1]
     try:
         params, name = data[1][:2]
-        filters = params[4][0]
         if not (
             isinstance(name, str)
             and _search_words(name) == _search_words(hotel_search_text(query))
             and params[0] == expected[0]
             and params[1] == [[[3]] * query.adults, query.rooms]
             and params[2][1][1] == dates
-            and filters[6] == currency
-            and filters[3] == expected[4][0][3]
+            and _filters_echoed(params[4], expected[4])
         ):
             raise HotelsParseMiss("Google Hotels changed the requested stay or filters.")
     except (TypeError, IndexError, KeyError, ValueError) as exc:

@@ -10,6 +10,11 @@ from viajante.flight_offers import FLIGHT_SORTS
 from viajante.hotels import HotelSourceName
 from viajante.mcp_handlers import MAX_HOTEL_STAYS
 from viajante.models_common import MAX_STOPS_CHOICES, EvidenceLevel, FlightCabin
+from viajante.models_hotels import (
+    GOOGLE_HOTEL_AMENITY_IDS,
+    HOTEL_PROPERTY_TYPES,
+    RENTAL_PROPERTY_TYPES,
+)
 from viajante.profile import PROFILE_FIELDS
 from viajante.skiplagged import MAX_SEARCH_ADULTS as MAX_HIDDEN_CITY_ADULTS
 from viajante.skiplagged_hotels import MAX_DETAIL_ROOMS, MAX_SEARCH_ADULTS
@@ -30,6 +35,14 @@ _HINTS = {
     "max_distance_km": "Requires near. Straight-line distance.",
     "min_rating": "Google 0–5, Booking 0–10.",
     "free_cancellation": "Disable only on explicit request.",
+    "property_types": (
+        "Google subtypes, local on observed place_types; catalog must match "
+        "entire_home. Other sources: not_applied."
+    ),
+    "star_classes": "Google star classes 1–5. Other sources: not_applied.",
+    "amenities": "Google amenities. Other sources: not_applied.",
+    "min_nightly_price": "Google nightly floor, whole currency units. Other sources: not_applied.",
+    "max_nightly_price": "Google nightly cap, whole currency units. Other sources: not_applied.",
     "selection_id": "From a returned hotel offer, not provider_id.",
     "room_rates": "True adds a separate live USD quote.",
     "hotel_id": "Skiplagged provider_id. Omit hotel_name and city.",
@@ -238,6 +251,17 @@ def describe_input(name: str, schema: dict) -> dict:
             )
         if field == "deadline_seconds":
             prop["exclusiveMinimum"] = 0
+        if field == "property_types":
+            value["items"] = {
+                "type": "string",
+                "enum": list(dict.fromkeys(HOTEL_PROPERTY_TYPES + RENTAL_PROPERTY_TYPES)),
+            }
+        elif field == "amenities":
+            value["items"] = {"type": "string", "enum": list(GOOGLE_HOTEL_AMENITY_IDS)}
+        elif field == "star_classes":
+            value["items"] = {"type": "integer", "minimum": 1, "maximum": 5}
+        elif field in {"min_nightly_price", "max_nightly_price"}:
+            value["exclusiveMinimum"] = 0
     if name == "search_split_tickets":
         props["route"]["description"] = "ORIGIN-DEST:YYYY-MM-DD or ORIGIN-DEST:OUT:BACK for rt."
     elif name == "watch_price":

@@ -750,6 +750,236 @@ class GoogleAppliedFiltersTests(unittest.TestCase):
         self.assertIn("property_type=vacation_rentals", applied.chips)
 
 
+def _filtered_query(**overrides):
+    values = {
+        "min_rating": 4.0,
+        "amenities": ("spa", "pool"),
+        "star_classes": (4,),
+        "max_nightly_price": 250,
+        "property_types": ("spa_hotel", "hotel"),
+    }
+    values.update(overrides)
+    return HotelQuery("Prague", date(2026, 12, 4), date(2026, 12, 7), **values)
+
+
+def _proto_fields(payload: bytes) -> dict[int, list]:
+    """Minimal protobuf reader: field number to varint/bytes values."""
+    fields: dict[int, list] = {}
+    pos = 0
+
+    def varint() -> int:
+        nonlocal pos
+        result = shift = 0
+        while True:
+            byte = payload[pos]
+            pos += 1
+            result |= (byte & 0x7F) << shift
+            if not byte & 0x80:
+                return result
+            shift += 7
+
+    while pos < len(payload):
+        key = varint()
+        field, wire = key >> 3, key & 7
+        if wire == 0:
+            value: object = varint()
+        elif wire == 2:
+            length = varint()
+            value = payload[pos : pos + length]
+            pos += length
+        else:  # pragma: no cover - the encoder only writes these two wires
+            raise AssertionError(f"unexpected wire type {wire}")
+        fields.setdefault(field, []).append(value)
+    return fields
+
+
+class GoogleHotelFilterTests(unittest.TestCase):
+    def test_inner_slots_carry_every_server_filter(self) -> None:
+        record = build_hotels_inner(_filtered_query(), currency="EUR")[1][4]
+        self.assertEqual(
+            record,
+            [[[6, 10], [4], None, 1, 3, None, "EUR", None], None, [], [None, [None, 250], 1], 8],
+        )
+
+    def test_nightly_price_slot_shapes(self) -> None:
+        cases = [
+            ({}, [None, None, 1]),
+            ({"max_nightly_price": 250}, [None, [None, 250], 1]),
+            ({"min_nightly_price": 50}, [[None, 50], None, 1]),
+            (
+                {"min_nightly_price": 50, "max_nightly_price": 250},
+                [[None, 50], [None, 250], 1],
+            ),
+        ]
+        for overrides, slot in cases:
+            with self.subTest(overrides=overrides):
+                query = HotelQuery("Prague", date(2026, 12, 4), date(2026, 12, 7), **overrides)
+                self.assertEqual(build_hotels_inner(query, currency="EUR")[1][4][3], slot)
+
+    def test_guest_rating_threshold_is_the_loosest_at_or_below(self) -> None:
+        cases = [
+            (None, None),
+            (3.4, None),
+            (3.5, 7),
+            (3.9, 7),
+            (4.0, 8),
+            (4.2, 8),
+            (4.5, 9),
+            (5.0, 9),
+        ]
+        for min_rating, code in cases:
+            with self.subTest(min_rating=min_rating):
+                query = HotelQuery(
+                    "Prague", date(2026, 12, 4), date(2026, 12, 7), min_rating=min_rating
+                )
+                record = build_hotels_inner(query, currency="EUR")[1][4]
+                self.assertEqual(record[4] if len(record) > 4 else None, code)
+
+    def test_filter_validation(self) -> None:
+        bad = [
+            {"property_types": ("apartment",)},  # rental subtype in hotel mode
+            {"property_types": ("castle",)},
+            {"entire_home": True, "property_types": ("hotel",)},
+            {"amenities": ("helipad",)},
+            {"amenities": "pool"},
+            {"star_classes": (0,)},
+            {"star_classes": (6,)},
+            {"star_classes": (True,)},
+            {"min_nightly_price": 99.5},
+            {"max_nightly_price": 0},
+            {"min_nightly_price": 300, "max_nightly_price": 250},
+        ]
+        for overrides in bad:
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValueError):
+                    _filtered_query(**overrides)
+        rental = _filtered_query(entire_home=True, property_types=("villa", "apartment"))
+        self.assertEqual(rental.property_types, ("apartment", "villa"))
+
+    def test_ts_mirrors_the_filter_slots(self) -> None:
+        from base64 import urlsafe_b64decode
+
+        from viajante.google_hotels_url import hotel_navigation_params, navigation_omits
+
+        query = _filtered_query(min_nightly_price=50)
+        params = parse_qs(hotel_navigation_params(query, currency="EUR", html_lang="en", sort=3))
+        ts = params["ts"][0]
+        context = _proto_fields(urlsafe_b64decode(ts + "=" * (-len(ts) % 4)))
+        record = _proto_fields(context[5][0])
+        filters = _proto_fields(record[1][0])
+        self.assertEqual(filters[1], [bytes([6, 10])])  # packed amenity IDs
+        self.assertEqual(filters[2], [bytes([4])])  # packed star classes
+        self.assertEqual(filters[4], [1])  # free cancellation
+        self.assertEqual(filters[5], [3])  # sort
+        self.assertEqual(filters[7], [b"EUR"])
+        price = _proto_fields(record[4][0])
+        self.assertEqual(_proto_fields(price[1][0])[2], [50])
+        self.assertEqual(_proto_fields(price[2][0])[2], [250])
+        self.assertEqual(price[3], [1])
+        self.assertEqual(record[5], [8])  # guest-rating code
+        self.assertEqual(navigation_omits(query), ("property_types",))
+        exact = _filtered_query(min_rating=4.2)
+        self.assertEqual(navigation_omits(exact), ("property_types", "min_rating"))
+
+    def test_chips_name_what_ran_and_what_the_url_omits(self) -> None:
+        applied = build_applied_filters(_filtered_query(min_rating=4.2), currency="EUR")
+        self.assertEqual(
+            applied.chips,
+            (
+                "free_cancellation=1",
+                "property_types_local=hotel,spa_hotel",
+                "amenities=pool,spa",
+                "star_class=4",
+                "guest_rating>=4",
+                "min_rating_local=4.2",
+                "nightly_price<=250",
+                "url_omits=property_types,min_rating",
+            ),
+        )
+        self.assertEqual(applied.not_applied, ())
+
+    def test_other_sources_stamp_google_filters_not_applied(self) -> None:
+        from viajante.booking import build_applied_filters as booking_filters
+        from viajante.skiplagged_hotels import build_applied_filters as skiplagged_filters
+
+        query = _filtered_query(min_nightly_price=50)
+        expected = (
+            "property_types",
+            "star_classes",
+            "amenities",
+            "min_nightly_price",
+            "max_nightly_price",
+        )
+        self.assertEqual(booking_filters(query, currency="EUR").not_applied, expected)
+        self.assertEqual(
+            skiplagged_filters(query, currency="USD").not_applied,
+            ("free_cancellation",) + expected,
+        )
+
+    def test_echo_mismatch_is_markup_drift(self) -> None:
+        query = _filtered_query()
+        html = PublicStayTests().page(query)
+        self.assertEqual(len(parse_public_stay(html, query, "EUR").cards), 1)
+        # Each mutation rewrites one echoed slot in the ds:0 record.
+        mutations = [
+            ("amenities dropped", lambda record: record[0].__setitem__(0, None)),
+            ("amenities changed", lambda record: record[0].__setitem__(0, [6])),
+            ("star dropped", lambda record: record[0].__setitem__(1, None)),
+            ("price changed", lambda record: record[3].__setitem__(1, [None, 300])),
+            ("price dropped", lambda record: record.__setitem__(3, [None, None, 1])),
+            ("rating dropped", lambda record: record.pop()),
+            ("rating changed", lambda record: record.__setitem__(4, 7)),
+        ]
+        for name, mutate in mutations:
+            with self.subTest(name=name):
+                params = build_hotels_inner(query, currency="EUR")[1]
+                params[1] = [[[3]] * query.adults, query.rooms]
+                mutate(params[4])
+                record = _hotel_record()
+                record[6][2].extend([None] * 5 + ["EUR"])
+                data = _search_payload(record)
+                data[1] = [params, "Prague hotels"]
+                bad = (
+                    "<script>AF_initDataCallback({key:'ds:0',data:"
+                    + json.dumps(data)
+                    + "});</script>"
+                )
+                with self.assertRaises(HotelsParseMiss):
+                    parse_public_stay(bad, query, "EUR")
+
+    def test_local_subtype_filter_needs_observed_tags(self) -> None:
+        from dataclasses import replace
+
+        from viajante.hotels import _is_eligible, _normalize_card
+        from viajante.models import RawHotelCard
+
+        card = RawHotelCard(
+            title="Spa Place",
+            address="Prague 1",
+            total_price="€77",
+            rating="4.5",
+            details="",
+            link=None,
+            place_types=("spa_hotel",),
+        )
+        offer = _normalize_card(card)
+        self.assertIsNotNone(offer)
+        query = _filtered_query()
+        self.assertTrue(_is_eligible(offer, query, local_property_types=True))
+        unknown = replace(offer, place_types=())
+        self.assertFalse(_is_eligible(unknown, query, local_property_types=True))
+        # Other sources stamp the filter not_applied and keep the row.
+        self.assertTrue(_is_eligible(unknown, query))
+        hostel = replace(offer, place_types=("hostel",))
+        self.assertFalse(_is_eligible(hostel, query, local_property_types=True))
+        other = _filtered_query(property_types=("other",))
+        self.assertTrue(
+            _is_eligible(replace(offer, place_types=("lodging",)), other, local_property_types=True)
+        )
+        self.assertFalse(_is_eligible(offer, other, local_property_types=True))
+        self.assertFalse(_is_eligible(unknown, other, local_property_types=True))
+
+
 class ModuleBoundaryTests(unittest.TestCase):
     def test_google_hotels_modules_do_not_import_playwright(self) -> None:
         root = Path(__file__).resolve().parents[1] / "src" / "viajante"

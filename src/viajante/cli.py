@@ -279,6 +279,32 @@ def _parse_iso_date(value: str, label: str) -> date:
         raise ValueError(f"{label} must be an ISO date (YYYY-MM-DD)") from exc
 
 
+def _csv_values(raw: Optional[str]) -> Tuple[str, ...]:
+    if not raw:
+        return ()
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _csv_ints(raw: Optional[str], *, role: str) -> Tuple[int, ...]:
+    values = []
+    for part in _csv_values(raw):
+        try:
+            values.append(int(part))
+        except ValueError:
+            raise ValueError(f"{role} must be comma-separated integers, got {raw!r}") from None
+    return tuple(values)
+
+
+def _hotel_filter_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "property_types": _csv_values(getattr(args, "property_types", None)),
+        "star_classes": _csv_ints(getattr(args, "star_classes", None), role="--star-classes"),
+        "amenities": _csv_values(getattr(args, "amenities", None)),
+        "min_nightly_price": getattr(args, "min_nightly_price", None),
+        "max_nightly_price": getattr(args, "max_nightly_price", None),
+    }
+
+
 def _build_hotel_queries(args: argparse.Namespace) -> Tuple[HotelQuery, ...]:
     check_in = _parse_iso_date(args.check_in, "check-in")
     check_out = _parse_iso_date(args.check_out, "check-out")
@@ -299,6 +325,7 @@ def _build_hotel_queries(args: argparse.Namespace) -> Tuple[HotelQuery, ...]:
         "rooms": args.rooms,
         "min_rating": args.min_rating,
         "entire_home": args.entire_home,
+        **_hotel_filter_kwargs(args),
     }
     if args.compare_cancellation:
         return (
@@ -528,6 +555,7 @@ def _trip_hotel_query(args: argparse.Namespace, trips: Tuple[Trip, ...]) -> Hote
         min_rating=args.min_rating,
         entire_home=args.entire_home,
         free_cancellation=not args.allow_non_refundable,
+        **_hotel_filter_kwargs(args),
     )
 
 
@@ -674,6 +702,52 @@ def _add_hotel_filter_flags(parser: argparse.ArgumentParser, *, standalone: bool
         "--allow-non-refundable",
         action="store_true",
         help="Include non-refundable stays (default filters to free cancellation)",
+    )
+    parser.add_argument(
+        "--property-types",
+        default=None,
+        metavar="LIST",
+        help=(
+            "Google Hotels subtypes, comma-separated, checked locally on observed "
+            "place types (unknown type never passes). Hotels: hotel,resort,hostel,"
+            "motel,bed_and_breakfast,inn,aparthotel,spa_hotel,beach_hotel,"
+            "boutique_hotel,ryokan,other. With --entire-home: apartment,house,villa,"
+            "cabin,chalet,cottage,bungalow,holiday_village,houseboat,other. "
+            "Other sources stamp it not_applied"
+        ),
+    )
+    parser.add_argument(
+        "--star-classes",
+        default=None,
+        metavar="LIST",
+        help="Google Hotels star classes, comma-separated 1-5 (other sources: not_applied)",
+    )
+    parser.add_argument(
+        "--amenities",
+        default=None,
+        metavar="LIST",
+        help=(
+            "Google Hotels amenities, comma-separated: parking,indoor_pool,"
+            "outdoor_pool,pool,gym,restaurant,breakfast,spa,beach,kid_friendly,bar,"
+            "pet_friendly,room_service,wifi,air_conditioned,all_inclusive,wheelchair,"
+            "ev_charger (other sources: not_applied)"
+        ),
+    )
+    parser.add_argument(
+        "--min-nightly-price",
+        type=float,
+        default=None,
+        metavar="N",
+        help="Google Hotels minimum nightly price, whole currency units "
+        "(other sources: not_applied)",
+    )
+    parser.add_argument(
+        "--max-nightly-price",
+        type=float,
+        default=None,
+        metavar="N",
+        help="Google Hotels maximum nightly price, whole currency units "
+        "(other sources: not_applied)",
     )
     parser.add_argument(
         "--source",

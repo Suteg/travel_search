@@ -58,6 +58,7 @@ from viajante.models import (
     SearchErrorCode,
 )
 from viajante.models_common import DEFAULT_TOP, ISO_4217_CODES
+from viajante.models_hotels import HOTEL_PROPERTY_TYPES, RENTAL_PROPERTY_TYPES
 from viajante.orchestration import (
     classify_failure,
     inter_query_delay_seconds,
@@ -215,7 +216,26 @@ def _within_radius(
     return great_circle_km(near, (offer.latitude, offer.longitude)) <= radius
 
 
-def _is_eligible(offer: HotelOffer, query: HotelQuery) -> bool:
+def _property_types_match(offer: HotelOffer, query: HotelQuery) -> bool:
+    """Observed place_types against requested subtypes; unknown never passes.
+
+    ``other`` is proven only by tags that name no catalog subtype.
+    """
+    tags = set(offer.place_types)
+    if not tags:
+        return False
+    wanted = set(query.property_types)
+    if tags & (wanted - {"other"}):
+        return True
+    if "other" in wanted:
+        catalog = RENTAL_PROPERTY_TYPES if query.entire_home else HOTEL_PROPERTY_TYPES
+        return not tags & (set(catalog) - {"other"})
+    return False
+
+
+def _is_eligible(
+    offer: HotelOffer, query: HotelQuery, *, local_property_types: bool = False
+) -> bool:
     if offer.place_types == ("restaurant",):
         return False
     if offer.priced_adults is not None and offer.priced_adults != query.adults:
@@ -236,6 +256,10 @@ def _is_eligible(offer: HotelOffer, query: HotelQuery) -> bool:
     ):
         return False
     if query.entire_home and offer.property_type_evidence is PropertyTypeEvidence.NOT_ENTIRE_HOME:
+        return False
+    # Subtypes are a Google-local check; other sources stamp them not_applied
+    # and must not drop rows their cards cannot prove either way.
+    if local_property_types and query.property_types and not _property_types_match(offer, query):
         return False
     return True
 
@@ -381,6 +405,7 @@ def _run_search(
                 top=top,
                 fetch_limit=fetch_limit,
                 sort=sort,
+                local_property_types=provider == "google-hotels",
             ),
             classify=_classify_hotel_failure,
             on_failure=lambda _failure: source.reset(),
@@ -498,6 +523,7 @@ def _fetch_hotel_query_once(
     top: int,
     fetch_limit: int,
     sort: HotelSort = "price",
+    local_property_types: bool = False,
 ) -> HotelQueryResult:
     checkpoint()
     page = source.fetch(query, applied, fetch_limit)
@@ -523,7 +549,8 @@ def _fetch_hotel_query_once(
     eligible = tuple(
         offer
         for offer in normalized
-        if _is_eligible(offer, query) and _within_radius(offer, near, max_distance_km)
+        if _is_eligible(offer, query, local_property_types=local_property_types)
+        and _within_radius(offer, near, max_distance_km)
     )
     ranked = _sorted_deduplicated_offers(eligible)
     if sort == "distance" and near is not None:

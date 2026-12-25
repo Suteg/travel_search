@@ -710,6 +710,43 @@ class McpHandlerTests(unittest.TestCase):
         self.assertEqual(payload["provider"], "google-hotels")
         self.assertNotIn("success", payload)
 
+    def test_search_hotels_forwards_google_filters(self) -> None:
+        fake = _report(provider="google-hotels", queries=[])
+        with patch("viajante.mcp_handlers.search_hotels", return_value=fake) as search:
+            search_hotels_tool(
+                "Prague",
+                FUTURE,
+                FUTURE_OUT,
+                currency="EUR",
+                amenities=["pool", "spa"],
+                star_classes=[4],
+                property_types=["hotel"],
+                min_nightly_price=50,
+                max_nightly_price=250,
+            )
+        query = search.call_args.args[0][0]
+        self.assertEqual(query.amenities, ("pool", "spa"))
+        self.assertEqual(query.star_classes, (4,))
+        self.assertEqual(query.property_types, ("hotel",))
+        self.assertEqual((query.min_nightly_price, query.max_nightly_price), (50.0, 250.0))
+
+    def test_hotel_filter_schema_carries_catalogs(self) -> None:
+        from viajante.mcp_schema import describe_input
+
+        schema = {
+            "properties": {
+                name: {"anyOf": [{"type": "array"}, {"type": "null"}]}
+                for name in ("property_types", "amenities", "star_classes")
+            }
+        }
+        described = describe_input("search_trip", schema)
+        props = described["properties"]
+        self.assertIn("spa_hotel", props["property_types"]["anyOf"][0]["items"]["enum"])
+        self.assertIn("apartment", props["property_types"]["anyOf"][0]["items"]["enum"])
+        self.assertIn("ev_charger", props["amenities"]["anyOf"][0]["items"]["enum"])
+        self.assertEqual(props["star_classes"]["anyOf"][0]["items"]["maximum"], 5)
+        self.assertIn("not_applied", props["amenities"]["description"])
+
     def test_search_hotels_stays_runs_one_query_per_block(self) -> None:
         fake = _report(provider="google-hotels", queries=[])
         stays = [

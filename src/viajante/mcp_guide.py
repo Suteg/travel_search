@@ -522,7 +522,16 @@ cell means that property was not among that stay's returned offers, which is not
 unavailable. Skiplagged room rates
 (search_hotel_rooms) carry occupancy_limit, refundable, free_cancellation and taxes_and_fees as
 listed; a hotel name must match exactly, and no match is no_results, never a guess. search_trip's
-stay dates default to the flights' window.
+stay dates default to the flights' window. Google hotel filters: amenities, star_classes and
+min/max_nightly_price (whole currency units, Google's nightly basis) go to Google and the page
+must echo them or the read fails as markup_drift; a card silent on amenities or class is not
+per-card proof. min_rating sends Google's coarse guest-rating threshold (3.5/4.0/4.5) when it
+reaches one and keeps the exact check locally. property_types subtypes (hotel catalog, or the
+rental catalog with entire_home) check locally on observed place_types, so an unknown type
+never passes and other in the list means tags naming no catalog subtype. Booking and
+Skiplagged stamp these Google filters not_applied instead of dropping them. applied chips name
+what ran (property_types_local, guest_rating, min_rating_local, url_omits); a url_omits chip
+means the search URL does not reproduce that local check.
 
 ## Currency, bags and locale
 

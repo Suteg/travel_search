@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
-from typing import Literal, Mapping, Optional, Tuple, Union
+from typing import Iterable, Literal, Mapping, Optional, Sequence, Tuple, Union
 
 from viajante.models_common import (
     FETCH_LANGUAGE,
@@ -39,6 +40,92 @@ class LodgingKind(str, Enum):
     UNKNOWN = "unknown"
 
 
+# Google Hotels filter catalogs. Property subtypes split by the property-type
+# mode (hotels vs vacation rentals); amenity values are Google's filter IDs.
+HOTEL_PROPERTY_TYPES: Tuple[str, ...] = (
+    "hotel",
+    "resort",
+    "hostel",
+    "motel",
+    "bed_and_breakfast",
+    "inn",
+    "aparthotel",
+    "spa_hotel",
+    "beach_hotel",
+    "boutique_hotel",
+    "ryokan",
+    "other",
+)
+RENTAL_PROPERTY_TYPES: Tuple[str, ...] = (
+    "apartment",
+    "house",
+    "villa",
+    "cabin",
+    "chalet",
+    "cottage",
+    "bungalow",
+    "holiday_village",
+    "houseboat",
+    "other",
+)
+GOOGLE_HOTEL_AMENITY_IDS: Mapping[str, int] = {
+    "parking": 1,
+    "indoor_pool": 4,
+    "outdoor_pool": 5,
+    "pool": 6,
+    "gym": 7,
+    "restaurant": 8,
+    "breakfast": 9,
+    "spa": 10,
+    "beach": 11,
+    "kid_friendly": 12,
+    "bar": 15,
+    "pet_friendly": 19,
+    "room_service": 22,
+    "wifi": 35,
+    "air_conditioned": 40,
+    "all_inclusive": 52,
+    "wheelchair": 53,
+    "ev_charger": 61,
+}
+
+
+# Google's guest-rating filter is a coarse threshold, never the exact
+# min_rating: the loosest threshold at or below the request is sent and the
+# exact check stays local, so the page cannot drop a row the request keeps.
+GOOGLE_GUEST_RATING_THRESHOLDS: Tuple[Tuple[float, int], ...] = (
+    (4.5, 9),
+    (4.0, 8),
+    (3.5, 7),
+)
+
+
+def guest_rating_filter(min_rating: Optional[float]) -> Optional[Tuple[float, int]]:
+    """(threshold, Google server code) sent for a min_rating, or None below 3.5."""
+    if min_rating is None:
+        return None
+    for threshold, code in GOOGLE_GUEST_RATING_THRESHOLDS:
+        if min_rating >= threshold:
+            return threshold, code
+    return None
+
+
+def _filter_name(value: object, *, role: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{role} entries must be strings")
+    return "_".join(value.strip().casefold().replace("-", " ").split())
+
+
+def _ordered_names(
+    values: Iterable[object], catalog: Sequence[str], *, role: str
+) -> Tuple[str, ...]:
+    named = {_filter_name(value, role=role) for value in values}
+    unknown = named - set(catalog)
+    if unknown:
+        raise ValueError(f"unknown {role} {sorted(unknown)}; choose from {', '.join(catalog)}")
+    return tuple(name for name in catalog if name in named)
+
+
 @dataclass(frozen=True)
 class HotelQuery:
     location: str
@@ -49,6 +136,13 @@ class HotelQuery:
     min_rating: Optional[float] = None
     entire_home: bool = False
     free_cancellation: bool = True
+    # Google Hotels filters. Subtypes must match the entire_home mode's
+    # catalog; sources without these filters stamp them not_applied.
+    property_types: Tuple[str, ...] = ()
+    star_classes: Tuple[int, ...] = ()
+    amenities: Tuple[str, ...] = ()
+    min_nightly_price: Optional[float] = None
+    max_nightly_price: Optional[float] = None
 
     def __post_init__(self) -> None:
         location = " ".join(self.location.split())
@@ -63,6 +157,49 @@ class HotelQuery:
         if self.min_rating is not None and not 0.0 <= self.min_rating <= 10.0:
             raise ValueError("min_rating must be between 0.0 and 10.0")
         object.__setattr__(self, "location", location)
+        for role in ("property_types", "star_classes", "amenities"):
+            if isinstance(getattr(self, role), (str, bytes)):
+                raise ValueError(f"{role} must be a list of values, not one string")
+        catalog = RENTAL_PROPERTY_TYPES if self.entire_home else HOTEL_PROPERTY_TYPES
+        try:
+            property_types = _ordered_names(self.property_types, catalog, role="property_types")
+        except ValueError:
+            mode = "vacation rentals (entire_home)" if self.entire_home else "hotels"
+            raise ValueError(
+                f"property_types must come from the {mode} catalog "
+                f"({', '.join(catalog)}); got {list(self.property_types)}"
+            ) from None
+        object.__setattr__(self, "property_types", property_types)
+        stars = set()
+        for value in self.star_classes:
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5:
+                raise ValueError("star_classes entries must be integers from 1 to 5")
+            stars.add(value)
+        object.__setattr__(self, "star_classes", tuple(sorted(stars)))
+        object.__setattr__(
+            self,
+            "amenities",
+            _ordered_names(self.amenities, tuple(GOOGLE_HOTEL_AMENITY_IDS), role="amenities"),
+        )
+        for role in ("min_nightly_price", "max_nightly_price"):
+            value = getattr(self, role)
+            if value is None:
+                continue
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+                or int(value) != value
+            ):
+                raise ValueError(f"{role} must be a positive whole number of currency units")
+            object.__setattr__(self, role, float(value))
+        if (
+            self.min_nightly_price is not None
+            and self.max_nightly_price is not None
+            and self.min_nightly_price > self.max_nightly_price
+        ):
+            raise ValueError("min_nightly_price must not exceed max_nightly_price")
 
     @property
     def nights(self) -> int:
@@ -78,8 +215,28 @@ class HotelQuery:
             "min_rating": self.min_rating,
             "entire_home": self.entire_home,
             "free_cancellation": self.free_cancellation,
+            "property_types": list(self.property_types),
+            "star_classes": list(self.star_classes),
+            "amenities": list(self.amenities),
+            "min_nightly_price": self.min_nightly_price,
+            "max_nightly_price": self.max_nightly_price,
             "nights": self.nights,
         }
+
+    def google_only_filters(self) -> Tuple[str, ...]:
+        """Requested Google filters another source must stamp not_applied."""
+        names: list[str] = []
+        if self.property_types:
+            names.append("property_types")
+        if self.star_classes:
+            names.append("star_classes")
+        if self.amenities:
+            names.append("amenities")
+        if self.min_nightly_price is not None:
+            names.append("min_nightly_price")
+        if self.max_nightly_price is not None:
+            names.append("max_nightly_price")
+        return tuple(names)
 
 
 @dataclass(frozen=True)

@@ -93,7 +93,8 @@ def build_applied_filters(
     return AppliedHotelFilters(
         chips=(),
         url=SKIPLAGGED_HOTELS_URL,
-        not_applied=("free_cancellation",) if query.free_cancellation else (),
+        not_applied=(("free_cancellation",) if query.free_cancellation else ())
+        + query.google_only_filters(),
     )
 
 
