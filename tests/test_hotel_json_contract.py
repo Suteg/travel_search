@@ -40,9 +40,15 @@ QUERY_KEYS = {
     "check_out",
     "adults",
     "rooms",
+    "child_ages",
     "min_rating",
     "entire_home",
     "free_cancellation",
+    "property_types",
+    "star_classes",
+    "amenities",
+    "min_nightly_price",
+    "max_nightly_price",
     "nights",
 }
 APPLIED_KEYS = {"chips", "url", "not_applied", "url_context"}

@@ -90,10 +90,13 @@ def build_applied_filters(
     # Skiplagged takes no cancellation or type filter, and its search rows carry no
     # cancellation evidence, so the free-cancellation request cannot drop or confirm anything.
     del html_lang, currency
+    not_applied = ["free_cancellation"] if query.free_cancellation else []
+    if query.child_ages:
+        not_applied.append("child_ages")
     return AppliedHotelFilters(
         chips=(),
         url=SKIPLAGGED_HOTELS_URL,
-        not_applied=("free_cancellation",) if query.free_cancellation else (),
+        not_applied=tuple(not_applied) + query.google_only_filters(),
     )
 
 
@@ -234,6 +237,11 @@ class SkiplaggedHotelsSource:
 
     def fetch(self, query: HotelQuery, applied: AppliedHotelFilters, limit: int) -> HotelPage:
         del applied
+        if query.child_ages:
+            raise ValueError(
+                "child_ages is not supported with source skiplagged; "
+                "use source google or booking for a party with children"
+            )
         validate_search_party(query.adults, query.rooms)
         result = _call_mcp(
             {

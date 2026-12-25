@@ -92,6 +92,8 @@ from viajante.models_hotels import (
     HotelSearchReport,
     LodgingKind,
     PropertyTypeEvidence,
+    ProviderSessionEvidence,
+    ProviderSessionState,
     RawHotelCard,
 )
 from viajante.models_stays import (
@@ -170,6 +172,8 @@ __all__ = [
     "QueryFailure",
     "QueryResult",
     "QuerySuccess",
+    "ProviderSessionEvidence",
+    "ProviderSessionState",
     "RawHotelCard",
     "RawJourneyLeg",
     "RawLayover",

@@ -71,8 +71,10 @@ TRIP_ROUND_TRIP = 1
 TRIP_MULTI_CITY = 3
 _PASSENGER_ADULT = 1
 _PASSENGER_CHILD = 2
-_PASSENGER_INFANT_IN_SEAT = 3
-_PASSENGER_INFANT_ON_LAP = 4
+# Google's passenger enum: infant on lap is 3, infant in seat is 4. The
+# reverse order silently priced a lap infant as a seated infant.
+_PASSENGER_INFANT_ON_LAP = 3
+_PASSENGER_INFANT_IN_SEAT = 4
 
 
 def encode_tfs(trip: Trip) -> str:

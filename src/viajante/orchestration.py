@@ -33,6 +33,7 @@ NON_RETRIABLE_CODES = frozenset(
         SearchErrorCode.BLOCKED,
         SearchErrorCode.MARKUP_DRIFT,
         SearchErrorCode.BROWSER_UNAVAILABLE,
+        SearchErrorCode.SESSION_EXPIRED,
         SearchErrorCode.DEADLINE,
     }
 )

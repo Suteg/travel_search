@@ -493,7 +493,7 @@ near names a reference point; max_distance_km requires it and excludes unknown
 coordinates before ranking. Distances are straight lines, not walking routes.
 Read resolved_place and report an unexpected place. Do not infer a city center.
 link_context and applied.url_context distinguish stay, property, location and
-none. A stay link preserves dates/adults/rooms, not guaranteed price or availability.
+none. A stay link preserves dates/adults/rooms/child ages, not guaranteed price or availability.
 Never present an internal /travel/clk/hi tracker as a usable property link.
 For changing groups use the latest confirmed nightly roster, group identical
 people with plan_stay_blocks, and report unallocated_nights from split_stay_costs.
@@ -507,8 +507,10 @@ Keep warnings in the final response. Browser access denial is not a broken URL
 or provider throttling: name the actual limitation and use available permitted
 read-only evidence; never ask for permission the user already granted.
 
-Hotel search fields. The hotel request carries adults and rooms only, so never state a room
-split. priced_adults is the party Google priced. resolved_place and place_bounds say where Google
+Hotel search fields. The hotel request carries adults, rooms and child_ages (the age of each
+child, 0-17; Google and Booking only, Skiplagged rejects children), so never state a room
+split. Child occupancy never guarantees a cot or an extra bed. priced_adults is the adults
+Google priced; it says nothing about the children. resolved_place and place_bounds say where Google
 searched; neighbors outside place_bounds are not the named place. place_types and class_label say
 what a property is (a hotel search also returns hostels). photos (Google only, at most one) is
 an image Google shows for the property, sometimes its surroundings; it never shows or proves the
@@ -516,13 +518,22 @@ priced room. entire_home=true asks for a house or
 villa; those offers carry sleeps, bedrooms and beds, and hotels do not. lodging_evidence_conflict
 marks explicit room labels that contradict an entire-unit label; lodging_kind and
 property_type_evidence then stay unknown. stays batches up to 8 location/check_in/check_out
-objects; adults and rooms default to the top-level values, and each stay is one query.
+objects; adults, rooms and child_ages default to the top-level values, and each stay is one query.
 property_matrix lists each property's total per stay, sorted by name and never by price; a null
 cell means that property was not among that stay's returned offers, which is not proof it is
 unavailable. Skiplagged room rates
 (search_hotel_rooms) carry occupancy_limit, refundable, free_cancellation and taxes_and_fees as
 listed; a hotel name must match exactly, and no match is no_results, never a guess. search_trip's
-stay dates default to the flights' window.
+stay dates default to the flights' window. Google hotel filters: amenities, star_classes and
+min/max_nightly_price (whole currency units, Google's nightly basis) go to Google and the page
+must echo them or the read fails as markup_drift; a card silent on amenities or class is not
+per-card proof. min_rating sends Google's coarse guest-rating threshold (3.5/4.0/4.5) when it
+reaches one and keeps the exact check locally. property_types subtypes (hotel catalog, or the
+rental catalog with entire_home) check locally on observed place_types, so an unknown type
+never passes and other in the list means tags naming no catalog subtype. Booking and
+Skiplagged stamp these Google filters not_applied instead of dropping them. applied chips name
+what ran (property_types_local, guest_rating, min_rating_local, url_omits); a url_omits chip
+means the search URL does not reproduce that local check.
 
 ## Currency, bags and locale
 

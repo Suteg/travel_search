@@ -72,6 +72,10 @@ class ChromiumSession:
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self._atexit_registered = False
+        # A caller that proves the loaded state is no longer valid (for
+        # example an expired seeded Booking session) clears this so the
+        # anonymous state does not overwrite the seeded file on close.
+        self.persist_state_on_close = True
 
     def new_page(self) -> Page:
         return self._ensure_context().new_page()
@@ -127,7 +131,7 @@ class ChromiumSession:
             route.continue_()
 
     def _persist_state(self) -> None:
-        if self._context is None:
+        if self._context is None or not self.persist_state_on_close:
             return
         self._state_dir.mkdir(parents=True, exist_ok=True)
         temporary = self._state_path.with_suffix(".json.tmp")

@@ -301,6 +301,12 @@ def get_hotel_details(
     if not room_rates:
         return stamp_local(detail)
     query = result["query"]
+    if query.get("child_ages"):
+        detail["room_rates_status"] = "inconclusive"
+        detail["reason"] = (
+            "Skiplagged room rates price adults only; they cannot quote this party's children"
+        )
+        return stamp_local(detail, partial=True, error_code="child_ages_unsupported")
     if date.fromisoformat(query["check_in"]) < date.today():
         raise ValueError(f"check-in date is in the past: {query['check_in']}")
     owned_id = offer.get("provider_id") if payload.get("fetch_backend") == "skiplagged" else None

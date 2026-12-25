@@ -10,6 +10,11 @@ from viajante.flight_offers import FLIGHT_SORTS
 from viajante.hotels import HotelSourceName
 from viajante.mcp_handlers import MAX_HOTEL_STAYS
 from viajante.models_common import MAX_STOPS_CHOICES, EvidenceLevel, FlightCabin
+from viajante.models_hotels import (
+    GOOGLE_HOTEL_AMENITY_IDS,
+    HOTEL_PROPERTY_TYPES,
+    RENTAL_PROPERTY_TYPES,
+)
 from viajante.profile import PROFILE_FIELDS
 from viajante.skiplagged import MAX_SEARCH_ADULTS as MAX_HIDDEN_CITY_ADULTS
 from viajante.skiplagged_hotels import MAX_DETAIL_ROOMS, MAX_SEARCH_ADULTS
@@ -29,7 +34,16 @@ _HINTS = {
     "exclude_basic_economy": "Unsupported. Report if requested.",
     "max_distance_km": "Requires near. Straight-line distance.",
     "min_rating": "Google 0–5, Booking 0–10.",
+    "child_ages": "Age of each child, 0-17. Google/Booking only; no cot guarantee.",
     "free_cancellation": "Disable only on explicit request.",
+    "property_types": (
+        "Google subtypes, local on observed place_types; catalog must match "
+        "entire_home. Other sources: not_applied."
+    ),
+    "star_classes": "Google star classes 1–5. Other sources: not_applied.",
+    "amenities": "Google amenities. Other sources: not_applied.",
+    "min_nightly_price": "Google nightly floor, whole currency units. Other sources: not_applied.",
+    "max_nightly_price": "Google nightly cap, whole currency units. Other sources: not_applied.",
     "selection_id": "From a returned hotel offer, not provider_id.",
     "room_rates": "True adds a separate live USD quote.",
     "hotel_id": "Skiplagged provider_id. Omit hotel_name and city.",
@@ -134,6 +148,11 @@ def _nested(name: str, props: dict) -> None:
         props["top"]["maximum"] = combinations.MAX_TOP
     elif name == "search_hotels":
         place = _fields(string="location check_in check_out", integer="adults rooms")
+        place["child_ages"] = {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0, "maximum": 17},
+            "description": "Age of each child, 0-17. Defaults to top-level child_ages.",
+        }
         _value(props["stays"]).update(
             minItems=1,
             maxItems=MAX_HOTEL_STAYS,
@@ -227,6 +246,8 @@ def describe_input(name: str, schema: dict) -> dict:
             value["format"] = "date"
         if field in {"top", "rooms", "adults", "nights", "days", "carry_on", "hotel_id"}:
             value["minimum"] = 1
+        if field == "child_ages":
+            value["items"] = {"type": "integer", "minimum": 0, "maximum": 17}
         if field in {"min_connection_hours", "min_connection_minutes", "max_connection_minutes"}:
             value["minimum"] = 0
         if field in {"max_duration", "min_layover", "max_layover"}:
@@ -238,6 +259,17 @@ def describe_input(name: str, schema: dict) -> dict:
             )
         if field == "deadline_seconds":
             prop["exclusiveMinimum"] = 0
+        if field == "property_types":
+            value["items"] = {
+                "type": "string",
+                "enum": list(dict.fromkeys(HOTEL_PROPERTY_TYPES + RENTAL_PROPERTY_TYPES)),
+            }
+        elif field == "amenities":
+            value["items"] = {"type": "string", "enum": list(GOOGLE_HOTEL_AMENITY_IDS)}
+        elif field == "star_classes":
+            value["items"] = {"type": "integer", "minimum": 1, "maximum": 5}
+        elif field in {"min_nightly_price", "max_nightly_price"}:
+            value["exclusiveMinimum"] = 0
     if name == "search_split_tickets":
         props["route"]["description"] = "ORIGIN-DEST:YYYY-MM-DD or ORIGIN-DEST:OUT:BACK for rt."
     elif name == "watch_price":

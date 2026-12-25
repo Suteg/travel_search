@@ -881,9 +881,15 @@ def _hotel_queries(
     *,
     adults: int,
     rooms: int,
+    child_ages: Optional[Sequence[int]] = None,
     min_rating: Optional[float],
     entire_home: bool,
     free_cancellation: bool,
+    property_types: Optional[Sequence[str]] = None,
+    star_classes: Optional[Sequence[int]] = None,
+    amenities: Optional[Sequence[str]] = None,
+    min_nightly_price: Optional[float] = None,
+    max_nightly_price: Optional[float] = None,
 ) -> tuple[HotelQuery, ...]:
     if stays is None:
         specs: Sequence[Mapping[str, object]] = (
@@ -899,7 +905,7 @@ def _hotel_queries(
         specs = stays
     queries = []
     for index, spec in enumerate(specs):
-        unknown = set(spec) - {"location", "check_in", "check_out", "adults", "rooms"}
+        unknown = set(spec) - {"location", "check_in", "check_out", "adults", "rooms", "child_ages"}
         if unknown:
             raise ValueError(f"stay {index + 1}: unknown keys {sorted(unknown)}")
         place, start, end = spec.get("location"), spec.get("check_in"), spec.get("check_out")
@@ -913,6 +919,11 @@ def _hotel_queries(
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f"stay {index + 1}: {name} must be an integer")
             party[name] = value
+        ages = spec.get("child_ages", child_ages)
+        if ages is None:
+            ages = ()
+        if isinstance(ages, (str, bytes)) or not isinstance(ages, Sequence):
+            raise ValueError(f"stay {index + 1}: child_ages must be a list of ages from 0 to 17")
         queries.append(
             HotelQuery(
                 place,
@@ -920,9 +931,15 @@ def _hotel_queries(
                 date.fromisoformat(end),
                 adults=party["adults"],
                 rooms=party["rooms"],
+                child_ages=tuple(ages),
                 min_rating=min_rating,
                 entire_home=entire_home,
                 free_cancellation=free_cancellation,
+                property_types=tuple(property_types or ()),
+                star_classes=tuple(star_classes or ()),
+                amenities=tuple(amenities or ()),
+                min_nightly_price=min_nightly_price,
+                max_nightly_price=max_nightly_price,
             )
         )
     return tuple(queries)
@@ -945,10 +962,16 @@ def search_hotels_tool(
     *,
     adults: int = 2,
     rooms: int = 1,
+    child_ages: Optional[Sequence[int]] = None,
     top: int = DEFAULT_TOP,
     min_rating: Optional[float] = None,
     entire_home: bool = False,
     free_cancellation: bool = True,
+    property_types: Optional[Sequence[str]] = None,
+    star_classes: Optional[Sequence[int]] = None,
+    amenities: Optional[Sequence[str]] = None,
+    min_nightly_price: Optional[float] = None,
+    max_nightly_price: Optional[float] = None,
     source: HotelSourceName = "google",
     currency: Optional[str] = None,
     stays: Optional[Sequence[Mapping[str, object]]] = None,
@@ -969,9 +992,15 @@ def search_hotels_tool(
         stays,
         adults=adults,
         rooms=rooms,
+        child_ages=child_ages,
         min_rating=min_rating,
         entire_home=entire_home,
         free_cancellation=free_cancellation,
+        property_types=property_types,
+        star_classes=star_classes,
+        amenities=amenities,
+        min_nightly_price=min_nightly_price,
+        max_nightly_price=max_nightly_price,
     )
     near_point = validate_near(_near_point(near))
     validate_hotel_sort(sort, near_point)
@@ -1063,6 +1092,11 @@ def search_trip_tool(
     min_rating: Optional[float] = None,
     entire_home: bool = False,
     free_cancellation: bool = True,
+    property_types: Optional[Sequence[str]] = None,
+    star_classes: Optional[Sequence[int]] = None,
+    amenities: Optional[Sequence[str]] = None,
+    min_nightly_price: Optional[float] = None,
+    max_nightly_price: Optional[float] = None,
     source: HotelSourceName = "google",
     nearby: bool = False,
     deadline_seconds: Optional[float] = None,
@@ -1110,6 +1144,11 @@ def search_trip_tool(
         min_rating=min_rating,
         entire_home=entire_home,
         free_cancellation=free_cancellation,
+        property_types=tuple(property_types or ()),
+        star_classes=tuple(star_classes or ()),
+        amenities=tuple(amenities or ()),
+        min_nightly_price=min_nightly_price,
+        max_nightly_price=max_nightly_price,
     )
     report = _with_search_lock(
         lambda: search_trip(

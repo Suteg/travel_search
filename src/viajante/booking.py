@@ -18,6 +18,8 @@ from viajante.models import (
     AppliedHotelFilters,
     HotelPage,
     HotelQuery,
+    ProviderSessionEvidence,
+    ProviderSessionState,
     RawHotelCard,
     SearchError,
     SearchErrorCode,
@@ -45,7 +47,14 @@ DISMISS_SELECTORS = (
     'button[aria-label*="Dismiss sign-in"]',
     'button[aria-label*="Cerrar información"]',
 )
+# A seeded (signed-in) Playwright storage state lives under this name. Its
+# presence before launch is the operator's statement that member prices are
+# expected, so a page that then proves signed out fails loudly instead of
+# returning public prices as if they were the member's. Anonymous runs
+# persist under a separate name: otherwise the first public run would
+# create the seeded file itself and every later public run would fail.
 BOOKING_STATE_FILENAME = "pw_state_booking.json"
+BOOKING_PUBLIC_STATE_FILENAME = "pw_state_booking_public.json"
 BOOKING_BLOCKED_RESOURCE_TYPES = frozenset({"image", "media"})
 PAGE_TIMEOUT_MS = 60_000
 RESULTS_TIMEOUT_MS = 25_000
@@ -88,6 +97,106 @@ def _check_booking_access(html: str) -> None:
             raise BookingBlocked(
                 "Booking served an automated-request landing page. Stay availability is unknown."
             )
+
+
+class BookingSessionExpired(Exception):
+    """A seeded Booking session state existed, but the page proved signed out.
+
+    Returning the public prices would present them as the member's, so the
+    search fails instead. ``evidence`` carries the observed indicators.
+    """
+
+    def __init__(self, message: str, evidence: ProviderSessionEvidence) -> None:
+        super().__init__(message)
+        self.evidence = evidence
+
+
+# Indicator kinds, in the order they are reported. Account indicators are
+# read from the page header when one is present, so a footer sign-in link
+# cannot contradict a signed-in header (and vice versa). Genius marketing
+# copy ("sign in to unlock Genius discounts") is not an indicator: only a
+# structured Genius badge or a "Genius Level N" label counts, and only as
+# observed evidence alongside the account indicators. Conflicting
+# indicators, or none, leave the state unknown; unknown never proves
+# signed in. No account name or avatar detail is read or reported.
+_SESSION_EVIDENCE_ORDER = (
+    "account_menu",
+    "account_link",
+    "genius_badge",
+    "genius_level",
+    "sign_in_control",
+    "register_control",
+)
+_SIGNED_IN_EVIDENCE = frozenset({"account_menu", "account_link", "genius_badge", "genius_level"})
+_SIGNED_OUT_EVIDENCE = frozenset({"sign_in_control", "register_control"})
+_GENIUS_LEVEL = re.compile(r"\bgenius level [123]\b")
+_GENIUS_PROMO_WORDS = ("sign in", "unlock", "join", "register")
+
+
+def _normalized_text(element) -> str:
+    return " ".join(element.text(separator=" ").split()).casefold()
+
+
+def detect_booking_session(
+    html: str, *, seeded_state_present: bool
+) -> ProviderSessionEvidence:
+    """Classify the Booking account session from results-page markup.
+
+    Conservative by design: signed_in needs a signed-in indicator and no
+    signed-out indicator, signed_out the reverse, anything else is
+    unknown. Selectors rest on Booking header markup knowledge and are
+    unproven against a real signed-in page until a session is seeded.
+    """
+    found: set[str] = set()
+    if html:
+        tree = LexborHTMLParser(html)
+        header = tree.css_first("header")
+        scope = header if header is not None else tree
+        for element in scope.css("a, button"):
+            testid = (element.attributes.get("data-testid") or "").casefold()
+            href = (element.attributes.get("href") or "").casefold()
+            aria = (element.attributes.get("aria-label") or "").casefold()
+            text = _normalized_text(element)
+            if "sign-in" in testid or "signin" in testid or "sign-in" in href or text == "sign in":
+                found.add("sign_in_control")
+            if "register" in testid or text == "register":
+                found.add("register_control")
+            if (
+                any(token in testid for token in ("profile", "account-menu", "user-menu", "avatar"))
+                or "your account" in aria
+                or "account menu" in aria
+                or "manage your account" in aria
+            ):
+                found.add("account_menu")
+            if "myaccount" in href or "account.booking.com/mysettings" in href:
+                found.add("account_link")
+        for element in tree.css("[data-testid]"):
+            testid = (element.attributes.get("data-testid") or "").casefold()
+            if "genius" in testid and "sign in" not in _normalized_text(element):
+                found.add("genius_badge")
+        for element in tree.css("div, span, p, a, button"):
+            text = _normalized_text(element)
+            if (
+                len(text) <= 120
+                and _GENIUS_LEVEL.search(text)
+                and not any(word in text for word in _GENIUS_PROMO_WORDS)
+            ):
+                found.add("genius_level")
+                break
+    signed_in = bool(found & _SIGNED_IN_EVIDENCE)
+    signed_out = bool(found & _SIGNED_OUT_EVIDENCE)
+    if signed_in and not signed_out:
+        state = ProviderSessionState.SIGNED_IN
+    elif signed_out and not signed_in:
+        state = ProviderSessionState.SIGNED_OUT
+    else:
+        state = ProviderSessionState.UNKNOWN
+    return ProviderSessionEvidence(
+        state=state,
+        seeded_state_present=seeded_state_present,
+        genius_observed=bool(found & {"genius_badge", "genius_level"}),
+        evidence=tuple(name for name in _SESSION_EVIDENCE_ORDER if name in found),
+    )
 
 
 class BookingStayMismatch(Exception):
@@ -141,22 +250,36 @@ def build_applied_filters(
     if query.entire_home:
         chips.extend(("privacy_type=3", "ht_id=201"))
 
-    params = {
-        "ss": query.location,
-        "checkin": query.check_in.isoformat(),
-        "checkout": query.check_out.isoformat(),
-        "group_adults": str(query.adults),
-        "no_rooms": str(query.rooms),
-        "group_children": "0",
-        "selected_currency": currency,
-        "lang": html_lang,
-        "order": "price",
-    }
+    # Booking prices children by age: group_children is the count and each
+    # child needs its own repeated age parameter (0-17).
+    params: list[tuple[str, str]] = [
+        ("ss", query.location),
+        ("checkin", query.check_in.isoformat()),
+        ("checkout", query.check_out.isoformat()),
+        ("group_adults", str(query.adults)),
+        ("no_rooms", str(query.rooms)),
+        ("group_children", str(len(query.child_ages))),
+    ]
+    params.extend(("age", str(age)) for age in query.child_ages)
+    params.extend(
+        [
+            ("selected_currency", currency),
+            ("lang", html_lang),
+            ("order", "price"),
+        ]
+    )
     if chips:
-        params["nflt"] = ";".join(chips)
+        params.append(("nflt", ";".join(chips)))
+    if query.child_ages:
+        # Applied occupancy, reported beside the nflt filter chips above; the
+        # ages themselves ride in the URL parameters, not in nflt.
+        chips.append(f"group_children={len(query.child_ages)}")
+        chips.extend(f"age={age}" for age in query.child_ages)
     return AppliedHotelFilters(
         chips=tuple(chips),
         url=f"{BOOKING_SEARCH_URL}?{urlencode(params)}",
+        # Google-only filters have no Booking mapping yet; never drop them silently.
+        not_applied=query.google_only_filters(),
         url_context="stay",
     )
 
@@ -171,8 +294,15 @@ class BookingHotelsSource:
         currency: str,
     ) -> None:
         self._state_dir = state_dir
+        # Captured before any launch: a seeded state file already on disk
+        # means member prices are expected from this source.
+        self._seeded_state_present = (state_dir / BOOKING_STATE_FILENAME).exists()
         self._config = config or BrowserSessionConfig(
-            state_filename=BOOKING_STATE_FILENAME,
+            state_filename=(
+                BOOKING_STATE_FILENAME
+                if self._seeded_state_present
+                else BOOKING_PUBLIC_STATE_FILENAME
+            ),
             locale=FETCH_LOCALE,
             html_lang=FETCH_LANGUAGE,
             currency=currency,
@@ -261,6 +391,33 @@ class BookingHotelsSource:
             link=link,
         )
 
+    def _check_session(self, page, *, seeded: bool) -> ProviderSessionEvidence:
+        """Observe the account session on the loaded results page.
+
+        A seeded state file plus a page that proves signed out is an
+        expired (or unloaded) member session: fail loudly rather than
+        return public prices as the member's, and keep the anonymous
+        browser state from overwriting the seeded file on close. Without
+        a seed, and whenever the page does not prove signed out, the
+        evidence is only reported; unknown never proves signed in.
+        """
+        html = ""
+        with contextlib.suppress(Exception):
+            html = page.content()
+        evidence = detect_booking_session(html, seeded_state_present=seeded)
+        if seeded and evidence.state is ProviderSessionState.SIGNED_OUT:
+            with contextlib.suppress(Exception):
+                self._session.persist_state_on_close = False
+            raise BookingSessionExpired(
+                "A seeded Booking session state file "
+                f"({BOOKING_STATE_FILENAME}) existed before launch, but the "
+                "results page shows a signed-out session, so these would be "
+                "public prices, not member prices. Re-seed the signed-in "
+                "session state, or delete that file to search public prices.",
+                evidence,
+            )
+        return evidence
+
     @staticmethod
     def _has_empty_state(page) -> bool:
         for selector in EMPTY_STATE_SELECTORS:
@@ -279,6 +436,12 @@ class BookingHotelsSource:
     ) -> HotelPage:
         if limit <= 0:
             raise ValueError("limit must be positive")
+        # A state file seeded after construction still counts: it existed
+        # before this launch, even if this source's browser config was
+        # built for the public state file and cannot load it.
+        seeded = self._seeded_state_present or (
+            self._state_dir / BOOKING_STATE_FILENAME
+        ).exists()
         page = self._session.new_page()
         try:
             page.goto(
@@ -299,10 +462,11 @@ class BookingHotelsSource:
                     raise BookingResultsTimeout(message) from exc
                 raise
             _check_stay_dates(page, query)
+            session_evidence = self._check_session(page, seeded=seeded)
             provider_cards = page.query_selector_all(PROPERTY_CARD_SELECTOR)
             if not provider_cards:
                 if self._has_empty_state(page):
-                    return HotelPage(cards=())
+                    return HotelPage(cards=(), provider_session=session_evidence)
                 self._record_failure(page)
                 raise RuntimeError(
                     f"Booking results page {_page_where(page)} shows neither property cards nor "
@@ -336,7 +500,9 @@ class BookingHotelsSource:
                         diagnostics={"seen": seen, "parsed": len(cards)},
                     ),
                 )
-            return HotelPage(cards=tuple(cards), page_errors=errors)
+            return HotelPage(
+                cards=tuple(cards), page_errors=errors, provider_session=session_evidence
+            )
         finally:
             with contextlib.suppress(Exception):
                 page.close()

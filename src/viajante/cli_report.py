@@ -623,10 +623,15 @@ def _print_hotel_report(report) -> None:
     for result in queries:
         query = result.query
         nights_label = "night" if query.nights == 1 else "nights"
+        children_label = (
+            f", child ages {','.join(str(age) for age in query.child_ages)}"
+            if query.child_ages
+            else ""
+        )
         header = (
             f"\n=== {query.location}  "
             f"{query.check_in.isoformat()} -> {query.check_out.isoformat()} "
-            f"({query.nights} {nights_label}, {query.adults} adult(s), "
+            f"({query.nights} {nights_label}, {query.adults} adult(s){children_label}, "
             f"{query.rooms} room(s)) ==="
         )
         print(header)

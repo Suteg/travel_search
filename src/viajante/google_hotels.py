@@ -35,7 +35,7 @@ from viajante.google_hotels_rpc import (
     parse_hotels_page,
     parse_public_stay,
 )
-from viajante.google_hotels_url import hotel_navigation_params
+from viajante.google_hotels_url import hotel_navigation_params, navigation_omits
 from viajante.models import (
     FETCH_LANGUAGE,
     AppliedHotelFilters,
@@ -44,6 +44,7 @@ from viajante.models import (
     SearchError,
     SearchErrorCode,
 )
+from viajante.models_hotels import guest_rating_filter
 from viajante.ratelimit import PAUSE_MESSAGE
 
 HTTP_TIMEOUT_SECONDS = 30
@@ -60,6 +61,30 @@ def build_applied_filters(
         chips.append("free_cancellation=1")
     if query.entire_home:
         chips.append("property_type=vacation_rentals")
+    if query.child_ages:
+        chips.append("child_ages=" + ",".join(str(age) for age in query.child_ages))
+
+    if query.property_types:
+        # No proven server slot: checked locally on observed place_types.
+        chips.append("property_types_local=" + ",".join(query.property_types))
+    if query.amenities:
+        chips.append("amenities=" + ",".join(query.amenities))
+    if query.star_classes:
+        chips.append("star_class=" + ",".join(str(star) for star in query.star_classes))
+    rating = guest_rating_filter(query.min_rating)
+    if rating is not None:
+        chips.append(f"guest_rating>={rating[0]:g}")
+    if query.min_rating is not None and (rating is None or rating[0] != query.min_rating):
+        chips.append(f"min_rating_local={query.min_rating:g}")
+    if query.min_nightly_price is not None and query.max_nightly_price is not None:
+        chips.append(f"nightly_price={query.min_nightly_price:g}-{query.max_nightly_price:g}")
+    elif query.min_nightly_price is not None:
+        chips.append(f"nightly_price>={query.min_nightly_price:g}")
+    elif query.max_nightly_price is not None:
+        chips.append(f"nightly_price<={query.max_nightly_price:g}")
+    omits = navigation_omits(query)
+    if omits:
+        chips.append("url_omits=" + ",".join(omits))
     params = hotel_navigation_params(query, currency=currency, html_lang=html_lang)
     return AppliedHotelFilters(
         chips=tuple(chips), url=f"{HOTELS_SEARCH_URL}?{params}", url_context="stay"
@@ -115,7 +140,13 @@ class GoogleHotelsSource:
         client = self._ensure_client()
         # A price-sorted page alone omits many properties relevant to local filters.
         sorts: list[Optional[int]] = [SORT_LOWEST_PRICE]
-        if self._widen or query.min_rating is not None or query.adults > 2 or query.rooms > 1:
+        if (
+            self._widen
+            or query.min_rating is not None
+            or query.adults > 2
+            or query.rooms > 1
+            or query.child_ages
+        ):
             sorts.append(SORT_RELEVANCE)
         posts: list[SweepPost] = []
         urls: list[str] = []

@@ -492,6 +492,7 @@ a.stay:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   function hotelHead(row, q) {
     var party = [q.check_in && q.check_out ? day(q.check_in) + " – " + day(q.check_out) : "",
       q.nights ? plural(q.nights, "night") : "", q.adults ? plural(q.adults, "adult") : "",
+      q.child_ages && q.child_ages.length ? "child ages " + q.child_ages.join(",") : "",
       q.rooms > 1 ? plural(q.rooms, "room") : ""];
     return [row.resolved_place || q.location || "Query", party.filter(Boolean).join(" · ")];
   }

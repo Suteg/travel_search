@@ -12,6 +12,8 @@ from urllib.parse import parse_qs, urlparse
 import viajante.booking as booking_module
 from viajante.booking import (
     BOOKING_BLOCKED_RESOURCE_TYPES,
+    BOOKING_PUBLIC_STATE_FILENAME,
+    BOOKING_STATE_FILENAME,
     CONSENT_SELECTORS,
     DISMISS_SELECTORS,
     EMPTY_STATE_SELECTORS,
@@ -20,8 +22,10 @@ from viajante.booking import (
     PROPERTY_CARD_SELECTOR,
     BookingHotelsSource,
     BookingResultsTimeout,
+    BookingSessionExpired,
     HotelPage,
     build_applied_filters,
+    detect_booking_session,
 )
 from viajante.envelope import stamp_search
 from viajante.hotels import search_hotels
@@ -139,6 +143,7 @@ class FakeSession:
         self.page = page
         self.reset_calls = 0
         self.close_calls = 0
+        self.persist_state_on_close = True
 
     def new_page(self) -> FakePage:
         return self.page
@@ -210,6 +215,14 @@ class AppliedFiltersTests(unittest.TestCase):
             },
         )
 
+    def test_children_send_count_and_repeated_age_params(self) -> None:
+        applied = build_applied_filters(query(child_ages=(1, 7)), currency="EUR")
+        params = parse_qs(urlparse(applied.url).query)
+        self.assertEqual(params["group_children"], ["2"])
+        self.assertEqual(params["age"], ["1", "7"])
+        self.assertEqual(params["nflt"], ["fc=2"])  # ages are occupancy, not an nflt chip
+        self.assertEqual(applied.chips, ("fc=2", "group_children=2", "age=1", "age=7"))
+
     def test_non_refundable_opt_in_has_no_filter_chip(self) -> None:
         applied = build_applied_filters(query(free_cancellation=False), currency="EUR")
 
@@ -245,7 +258,7 @@ class BookingHotelsSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = BookingHotelsSource(Path(tmp), currency="EUR")
             config = source.config
-            self.assertEqual(config.state_filename, "pw_state_booking.json")
+            self.assertEqual(config.state_filename, BOOKING_PUBLIC_STATE_FILENAME)
             self.assertEqual(config.locale, "en-US")
             self.assertEqual(config.html_lang, "en")
             self.assertEqual(config.currency, "EUR")
@@ -469,6 +482,160 @@ class BookingHotelsSourceTests(unittest.TestCase):
         for forbidden in ("praga", "prague", "median", "suburb", "tram"):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, source)
+
+
+SIGNED_IN_HTML = """
+<html><body>
+<header>
+  <a href="https://www.booking.com/myaccount.html" data-testid="header-profile">Account</a>
+</header>
+<div data-testid="property-card">
+  <span data-testid="genius-discount-badge">Genius</span>
+</div>
+<footer><a href="https://account.booking.com/sign-in">Sign in</a></footer>
+</body></html>
+"""
+
+SIGNED_OUT_HTML = """
+<html><body>
+<header>
+  <a href="https://account.booking.com/register" data-testid="header-register-button">Register</a>
+  <a href="https://account.booking.com/sign-in" data-testid="header-sign-in-button">Sign in</a>
+</header>
+<div>Sign in to unlock Genius Level 2 discounts</div>
+</body></html>
+"""
+
+
+class BookingSessionDetectionTests(unittest.TestCase):
+    def test_signed_in_header_with_genius_badge(self) -> None:
+        evidence = detect_booking_session(SIGNED_IN_HTML, seeded_state_present=True)
+        self.assertEqual(evidence.state.value, "signed_in")
+        self.assertTrue(evidence.genius_observed)
+        self.assertTrue(evidence.seeded_state_present)
+        self.assertIn("account_menu", evidence.evidence)
+        self.assertIn("genius_badge", evidence.evidence)
+
+    def test_signed_out_header_genius_promo_is_not_signed_in(self) -> None:
+        evidence = detect_booking_session(SIGNED_OUT_HTML, seeded_state_present=False)
+        self.assertEqual(evidence.state.value, "signed_out")
+        self.assertFalse(evidence.genius_observed)
+        self.assertEqual(evidence.evidence, ("sign_in_control", "register_control"))
+
+    def test_no_indicators_is_unknown_never_signed_in(self) -> None:
+        evidence = detect_booking_session(
+            "<html><body><div data-testid='property-card'>Hotel</div></body></html>",
+            seeded_state_present=True,
+        )
+        self.assertEqual(evidence.state.value, "unknown")
+        self.assertEqual(evidence.evidence, ())
+
+    def test_conflicting_indicators_are_unknown(self) -> None:
+        html = """
+        <header>
+          <button data-testid="header-profile">Account</button>
+          <a href="https://account.booking.com/sign-in">Sign in</a>
+        </header>
+        """
+        evidence = detect_booking_session(html, seeded_state_present=True)
+        self.assertEqual(evidence.state.value, "unknown")
+
+    def test_genius_level_label_alone_is_signed_in_evidence(self) -> None:
+        html = "<header></header><div><span>You're Genius Level 3</span></div>"
+        evidence = detect_booking_session(html, seeded_state_present=True)
+        self.assertEqual(evidence.state.value, "signed_in")
+        self.assertTrue(evidence.genius_observed)
+
+
+class BookingSessionBehaviorTests(unittest.TestCase):
+    def source_for(self, page: FakePage, state_dir: Path) -> BookingHotelsSource:
+        return BookingHotelsSource(state_dir, session=FakeSession(page), currency="EUR")
+
+    def test_seeded_state_file_selects_seeded_browser_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / BOOKING_STATE_FILENAME).write_text("{}", encoding="utf-8")
+            source = BookingHotelsSource(state_dir, currency="EUR")
+            self.assertEqual(source.config.state_filename, BOOKING_STATE_FILENAME)
+
+    def test_seeded_and_signed_out_fails_loudly_without_persisting(self) -> None:
+        page = FakePage(cards=(provider_card(),))
+        page.html = SIGNED_OUT_HTML
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / BOOKING_STATE_FILENAME).write_text("{}", encoding="utf-8")
+            source = self.source_for(page, state_dir)
+            with self.assertRaises(BookingSessionExpired) as caught:
+                source.fetch(query(), build_applied_filters(query(), currency="EUR"), 24)
+            self.assertEqual(caught.exception.evidence.state.value, "signed_out")
+            self.assertTrue(caught.exception.evidence.seeded_state_present)
+            self.assertFalse(source._session.persist_state_on_close)
+        self.assertTrue(page.closed)
+
+    def test_unseeded_and_signed_out_returns_cards_with_metadata(self) -> None:
+        page = FakePage(cards=(provider_card(),))
+        page.html = SIGNED_OUT_HTML
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self.source_for(page, Path(tmp))
+            result = source.fetch(query(), build_applied_filters(query(), currency="EUR"), 24)
+        self.assertEqual([row.title for row in result.cards], ["Casa Azul"])
+        self.assertIsNotNone(result.provider_session)
+        assert result.provider_session is not None
+        self.assertEqual(result.provider_session.state.value, "signed_out")
+        self.assertFalse(result.provider_session.seeded_state_present)
+
+    def test_seeded_and_unknown_returns_cards_with_unknown_metadata(self) -> None:
+        page = FakePage(cards=(provider_card(),))
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / BOOKING_STATE_FILENAME).write_text("{}", encoding="utf-8")
+            source = self.source_for(page, state_dir)
+            result = source.fetch(query(), build_applied_filters(query(), currency="EUR"), 24)
+        assert result.provider_session is not None
+        self.assertEqual(result.provider_session.state.value, "unknown")
+        self.assertTrue(result.provider_session.seeded_state_present)
+
+    def test_seeded_expired_search_is_session_expired_not_public_prices(self) -> None:
+        page = FakePage(cards=(provider_card(),))
+        page.html = SIGNED_OUT_HTML
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / BOOKING_STATE_FILENAME).write_text("{}", encoding="utf-8")
+            source = self.source_for(page, state_dir)
+            with (
+                patch("viajante.hotels.BookingHotelsSource", return_value=source),
+                patch("viajante.hotels.playwright_available", return_value=True),
+                patch("viajante.hotels.default_state_dir", return_value=state_dir),
+            ):
+                report = search_hotels([query()], source="booking", currency="EUR")
+        payload = report.to_dict()
+        row = payload["queries"][0]
+        self.assertEqual(row["status"], "error")
+        self.assertEqual(row["error"]["code"], "session_expired")
+        diagnostics = row["error"]["diagnostics"]["provider_session"]
+        self.assertEqual(diagnostics["state"], "signed_out")
+        self.assertTrue(diagnostics["seeded_state_present"])
+        stamped = stamp_search(dict(payload))
+        self.assertEqual(stamped["empty_reason"], "not_loaded")
+        self.assertEqual(stamped["error_code"], "session_expired")
+
+    def test_signed_in_session_surfaces_in_result_metadata(self) -> None:
+        page = FakePage(cards=(provider_card(),))
+        page.html = SIGNED_IN_HTML
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            (state_dir / BOOKING_STATE_FILENAME).write_text("{}", encoding="utf-8")
+            source = self.source_for(page, state_dir)
+            with (
+                patch("viajante.hotels.BookingHotelsSource", return_value=source),
+                patch("viajante.hotels.playwright_available", return_value=True),
+                patch("viajante.hotels.default_state_dir", return_value=state_dir),
+            ):
+                report = search_hotels([query()], source="booking", currency="EUR")
+        row = report.to_dict()["queries"][0]
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["provider_session"]["state"], "signed_in")
+        self.assertTrue(row["provider_session"]["genius_observed"])
 
 
 if __name__ == "__main__":

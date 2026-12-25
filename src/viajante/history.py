@@ -282,7 +282,11 @@ def _plain(value: object) -> object:
 
 def _query_key(kind: str, query: Mapping[str, object], filters: Mapping[str, object]) -> str:
     # nearby_label names the expansion, not the shop. Older rows hashed without it.
-    identity = {key: value for key, value in query.items() if key != "nearby_label"}
+    identity = {
+        key: value
+        for key, value in query.items()
+        if key != "nearby_label" and not (key == "child_ages" and not value)
+    }
     blob = json.dumps(
         {"kind": kind, "query": identity, "filters": filters},
         sort_keys=True,

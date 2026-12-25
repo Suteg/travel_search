@@ -632,6 +632,11 @@ if `new_deals` is not empty."
 
 Standalone hotel searches require `--currency`. Prices cover the entire stay.
 The defaults are two adults, one room, and free cancellation required.
+Children travel by age: `--child-ages 1,7` (CLI) or `child_ages: [1, 7]` (MCP
+`search_hotels`, top level or per stay) names each child aged 0-17. Google
+Hotels and Booking.com price that party; Skiplagged rejects children rather
+than dropping them. Occupancy never guarantees a cot or an extra bed, and
+`priced_adults` still counts adults only.
 
 For Google Hotels, which uses HTTP:
 
@@ -652,9 +657,23 @@ The `hotels` command and MCP default to Google Hotels. Without an explicit sourc
 `trip` and the Python library keep their Booking.com default. Google ratings
 use a 0–5 scale; Booking.com ratings use 0–10, so choose the threshold for your
 source. Google Hotels HTTP retries with the same 3 attempts and 8 s backoff as Booking. Booking waits up to 25 seconds for cards or a known empty state after navigation and overlays.
-A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop. Non-property titles such as `closed`
+A card timeout ends the search attempt without retry, and a Booking challenge is not retried in a loop.
+Each Booking query row reports the observed account session as `provider_session`
+(`state` `signed_in`, `signed_out`, or `unknown`; `seeded_state_present`;
+`genius_observed`; and the indicator kinds seen, never account details).
+`unknown` does not prove a signed-in session. Anonymous runs persist browser
+state as `pw_state_booking_public.json` in the state directory. Placing a
+signed-in Playwright storage state at `pw_state_booking.json` in that
+directory seeds a member session: viajante loads it, and if the results page
+then proves signed out, the query fails with `session_expired` instead of
+returning public prices as member prices, and the seeded file is left
+untouched. Re-seed it, or delete it to search public prices. A
+`pw_state_booking.json` left by an older anonymous run counts as seeded, so
+delete it once if no member session was intended. Viajante never signs in or
+handles credentials.
+Non-property titles such as `closed`
 and cards tagged only as restaurants are dropped. Google returns a shortlist. A named point, a rating threshold, more than two adults,
-multiple rooms or `--top` above 18 adds a relevance page alongside the price page.
+multiple rooms, children or `--top` above 18 adds a relevance page alongside the price page.
 The two pages can overlap. Use `--near LAT,LNG --sort distance` (MCP `near` and
 `sort="distance"`) to rank before truncation, with unknown distances last.
 The default order remains price. A distance cap excludes unknown coordinates.
@@ -663,6 +682,43 @@ The default order remains price. A distance cap excludes unknown coordinates.
 On Booking.com, `--compare-cancellation` runs two sequential searches, with
 and without that requirement. It skips the price comparison if either search
 fails.
+
+Google Hotels filters (MCP `search_hotels`/`search_trip` take the same names
+without the dashes):
+
+```bash
+viajante hotels Haapsalu 2027-01-03 2027-01-05 --currency EUR --source google \
+  --amenities pool,spa --star-classes 4 --min-rating 4 \
+  --property-types hotel,spa_hotel --max-nightly-price 250
+```
+
+`--amenities` (parking, indoor_pool, outdoor_pool, pool, gym, restaurant,
+breakfast, spa, beach, kid_friendly, bar, pet_friendly, room_service, wifi,
+air_conditioned, all_inclusive, wheelchair, ev_charger), `--star-classes`
+(1–5) and `--min-nightly-price`/`--max-nightly-price` (whole currency units,
+on Google's nightly basis, so a stay total can still differ by taxes and
+fees) are sent to Google, and the returned page must echo each one or the
+search fails as `markup_drift` instead of returning unfiltered rows. A card
+silent on amenities or star class is `filter applied; card silent`, not
+per-card proof. `--min-rating` on Google also sends Google's coarse
+guest-rating threshold (3.5, 4.0 or 4.5, the loosest one at or below the
+request) and keeps the exact threshold as a local check, so an unknown
+rating never passes. `--property-types` subtypes check locally against the
+observed `place_types` tags because no server encoding for them is proven:
+the hotel catalog is hotel, resort, hostel, motel, bed_and_breakfast, inn,
+aparthotel, spa_hotel, beach_hotel, boutique_hotel, ryokan, other; with
+`--entire-home` it is apartment, house, villa, cabin, chalet, cottage,
+bungalow, holiday_village, houseboat, other. An unknown type never passes a
+subtype filter, and `other` means the observed tags name no catalog subtype.
+Cards that carry no type tags are therefore excluded, so on a page without
+them a subtype filter can empty the list; that is `filtered_out`, not proof
+that no such property exists.
+Booking.com and Skiplagged have no mapping for these Google filters yet, so
+they stamp each requested one in `applied.not_applied` and return rows
+unfiltered by it rather than dropping it silently. Applied chips name what
+actually ran (`amenities=…`, `star_class=…`, `guest_rating>=…`,
+`min_rating_local=…`, `property_types_local=…`, `nightly_price=…`); a
+`url_omits=…` chip means the search URL does not reproduce that local check.
 
 Requested filters, applied filters, and property details are reported
 separately. If a free-cancellation filter was applied but the property card
@@ -684,7 +740,9 @@ room/capacity fields require unit evidence. Known priced-party mismatches and
 insufficient single-unit capacity are excluded; unknown occupancy remains
 unverified. Check finalist room rates, sleeping layout, total and cancellation.
 
-Google entity and search URLs reproduce dates, adults, rooms and currency.
+Google entity and search URLs reproduce dates, adults, rooms, child ages,
+currency and the server-side filters above, except any local check named by a
+`url_omits` chip.
 `link_context` and `applied.url_context` state whether a link identifies a
 stay, property, location or none. A stay context does not guarantee the quoted
 price or availability. `verify_answer` checks provenance, not link reachability.
@@ -695,7 +753,7 @@ price or availability. `verify_answer` checks provenance, not link reachability.
 `currency_mismatch`, and nothing converts. It takes at most 10 adults and 9 rooms per search (hidden-city flights:
 at most 9 adults). The stay total and review score come from the reply's table: the structured `price` is a nightly
 rate and is never shown as a total. It has no
-`--entire-home`, and its search cards carry no cancellation terms, so the output says so. It matches the city
+`--entire-home` and takes no children (`--child-ages` is rejected), and its search cards carry no cancellation terms, so the output says so. It matches the city
 loosely. An unmatched city or a conflicting city heading or slug returns `rejected`.
 On success, `resolved_place` names the provider search area. This does not establish that each
 property is inside it. Its rows are never mixed with Google or Booking rows.
@@ -953,6 +1011,7 @@ parsed fields. The report types and JSON fields are defined in
 | `cards_unparsed` | A public Flights or Booking page loaded, but some attempted cards did not parse. Parsed rows are kept; the query is partial (`seen` and `parsed` on its `page_errors`). Every card failing stays `markup_drift`. |
 | `fetch_failed` | The request failed for another reason. |
 | `browser_unavailable` | A required browser dependency or installation is missing. |
+| `session_expired` | A seeded Booking member session state existed before launch, but the results page proved signed out. No prices are returned; re-seed the session state or delete it to search public prices. |
 
 Clocks are 24-hour `HH:MM`. Booking fetch failures dump `booking-last-failure.html` and `.txt` into the state
 directory; do not commit them.

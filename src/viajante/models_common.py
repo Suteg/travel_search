@@ -377,6 +377,7 @@ class SearchErrorCode(str, Enum):
     FETCH_FAILED = "fetch_failed"
     BROWSER_UNAVAILABLE = "browser_unavailable"
     CURRENCY_MISMATCH = "currency_mismatch"
+    SESSION_EXPIRED = "session_expired"
     DEADLINE = "deadline"
 
 
