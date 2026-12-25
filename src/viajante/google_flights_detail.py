@@ -20,6 +20,7 @@ from viajante.browser import (
     ChromiumSession,
     browser_headed,
     browser_profile_dir,
+    env_config_kwargs,
     playwright_available,
 )
 from viajante.consent import save_browser_rejection
@@ -501,6 +502,7 @@ class GoogleFlightsSource:
             country=country,
             profile_dir=browser_profile_dir(state_dir),
             headed=browser_headed(),
+            **env_config_kwargs(),  # type: ignore[arg-type]
         )
         self._session = session or ChromiumSession(state_dir, self._config)
         self._responses: list[Response] = []
@@ -877,13 +879,34 @@ class GoogleFlightsSource:
             "return (h ? h.textContent : '') + '|' + (r ? r.textContent : '');}",
         )
 
+    @staticmethod
+    def _human_click(page: Page, locator) -> None:
+        """Scroll, move, pause, click — bounded jitter, plain click fallback.
+
+        Behavioral detection flags instant synthetic clicks; a short
+        human-ish approach costs under a second per candidate.
+        """
+        import random
+
+        try:
+            locator.scroll_into_view_if_needed(timeout=bounded_ms(5000))
+            box = locator.bounding_box(timeout=bounded_ms(5000))
+            if box:
+                x = box["x"] + box["width"] * random.uniform(0.3, 0.7)
+                y = box["y"] + box["height"] * random.uniform(0.3, 0.7)
+                page.mouse.move(x, y, steps=random.randint(8, 20))
+                page.wait_for_timeout(random.randint(250, 700))
+                page.mouse.click(x, y, delay=random.randint(40, 120))
+                return
+        except Exception:
+            checkpoint()
+        locator.click(timeout=bounded_ms(CONSENT_CLICK_TIMEOUT_MS))
+
     def _multi_click(self, page: Page, dom_index: int) -> None:
         """Click one board row and wait for the board to advance."""
         self._check_pause()
         prev_sig = self._multi_sig(page)
-        page.locator(CARD_SELECTOR).nth(dom_index).click(
-            timeout=bounded_ms(CONSENT_CLICK_TIMEOUT_MS)
-        )
+        self._human_click(page, page.locator(CARD_SELECTOR).nth(dom_index))
         try:
             page.wait_for_function(
                 "(prev) => {"
@@ -1090,6 +1113,7 @@ def warm_google_search(
             country=country,
             profile_dir=browser_profile_dir(warm_state_dir),
             headed=browser_headed(),
+            **env_config_kwargs(),  # type: ignore[arg-type]
         )
         session = ChromiumSession(warm_state_dir, config)
     page = session.new_page()

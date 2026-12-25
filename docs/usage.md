@@ -375,6 +375,33 @@ storage state when present; afterwards the profile owns the cookies.
 Booking keeps its own storage-state file and is unaffected. For MCP, set
 the env vars on the server process; no per-call profile path is needed.
 
+Automation fingerprint: browser launches drop `--enable-automation`, pass
+`--disable-blink-features=AutomationControlled` (hides
+`navigator.webdriver` at the source, no JS patching), and strip the
+`HeadlessChrome` UA token. Installed Google Chrome is preferred over the
+bundled headless shell — it carries `window.chrome`, plugins and brands
+the shell lacks:
+
+```bash
+VIAJANTE_BROWSER_CHANNEL=chrome viajante flights ... --fetch browser
+# or VIAJANTE_BROWSER_EXECUTABLE=/path/to/chrome
+```
+
+Timezone defaults to Europe/Tallinn (`VIAJANTE_BROWSER_TIMEZONE` to
+change); keep it consistent with the egress IP. No permissions are
+granted, so notifications/geolocation stay at profile defaults. Outbound
+clicks scroll, move the mouse and pause briefly. Honest limits: a VPS
+without GPU still renders WebGL via SwiftShader, and behavioral
+detection (click/fill patterns) is reduced, not eliminated. Check the
+local fingerprint without contacting Google, and compare against a real
+Chrome over CDP:
+
+```bash
+viajante browser-check
+VIAJANTE_BROWSER_CHANNEL=chrome viajante browser-check
+viajante browser-check --cdp-url http://localhost:9222
+```
+
 When Google answers with its intermediate sync (bot-check) page or a search
 form with both airports blank, the sweep clears the session's cookies —
 keeping SOCS — and retries once. Rate limits are never retried this way.
@@ -385,8 +412,8 @@ parties client-side and inlines fewer itineraries, sometimes none, so an
 empty result does not prove there are no flights. An adults-only search
 shows the schedule. Browser detail requests have built-in pacing and run sequentially: 4.5 s plus up to 1.5 s of jitter between
 queries, and 3 attempts with 8 s exponential backoff and jitter, with a browser reset after each failed attempt.
-No flag shortens that or parallelizes it. Progress goes to stderr. Detail uses Playwright's own Chromium user agent; do not spoof a stale
-browser UA. Flight pages block images, media, and fonts; Booking.com blocks images and media.
+No flag shortens that or parallelizes it. Progress goes to stderr. Detail uses the launched browser's own user agent (HeadlessChrome token
+stripped); do not spoof a stale browser UA. Flight pages block images, media, and fonts; Booking.com blocks images and media.
 
 ### Split tickets (opt-in)
 

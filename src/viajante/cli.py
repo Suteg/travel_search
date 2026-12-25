@@ -1422,6 +1422,51 @@ def _run_explore(args: argparse.Namespace) -> int:
     return _combine_exit_codes(codes)
 
 
+def _run_browser_check(args: argparse.Namespace) -> int:
+    """Fingerprint self-check on about:blank; contacts no site."""
+    from viajante.browser import (
+        BrowserSessionConfig,
+        ChromiumSession,
+        browser_headed,
+        browser_profile_dir,
+        env_config_kwargs,
+        fingerprint_report,
+        format_fingerprint_report,
+    )
+    from viajante.storage import default_state_dir
+
+    if args.cdp_url:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.connect_over_cdp(args.cdp_url)
+            page = browser.contexts[0].new_page()
+            try:
+                page.goto("about:blank")
+                print(format_fingerprint_report(fingerprint_report(page)))
+            finally:
+                page.close()
+        return 0
+    state_dir = default_state_dir()
+    config = BrowserSessionConfig(
+        state_filename="pw_state_google.json",
+        locale="en-GB",
+        html_lang="en",
+        currency="EUR",
+        profile_dir=browser_profile_dir(state_dir),
+        headed=browser_headed(),
+        **env_config_kwargs(),  # type: ignore[arg-type]
+    )
+    session = ChromiumSession(state_dir, config)
+    try:
+        page = session.new_page()
+        page.goto("about:blank")
+        print(format_fingerprint_report(fingerprint_report(page)))
+    finally:
+        session.close()
+    return 0
+
+
 def _run_airports(args: argparse.Namespace) -> int:
     return _print_airports(args.query)
 
@@ -2204,6 +2249,15 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     airports.add_argument("query", help="IATA code or city/name fragment")
 
+    browser_check = sub.add_parser(
+        "browser-check",
+        help="Local browser fingerprint self-check (no network, about:blank)",
+    )
+    browser_check.add_argument(
+        "--cdp-url",
+        help="Attach to a running Chrome via CDP instead of launching, e.g. http://localhost:9222",
+    )
+    browser_check.add_argument("--browser-profile-dir", help="Persistent profile directory")
     sub.add_parser(
         "bench",
         help="Offline keep-or-revert bench (unittest + owned parse corpus)",
@@ -2272,6 +2326,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _run_flex(args)
         if args.cmd == "explore":
             return _run_explore(args)
+        if args.cmd == "browser-check":
+            return _run_browser_check(args)
         if args.cmd == "airports":
             return _run_airports(args)
         if args.cmd == "hotel-rooms":

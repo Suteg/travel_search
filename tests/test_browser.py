@@ -130,13 +130,23 @@ class ChromiumSessionTests(unittest.TestCase):
             self.assertIs(first, context)
             self.assertIs(second, context)
             self.assertEqual(starter.start_calls, 1)
-            self.assertEqual(chromium.launch_options, [{"headless": True}])
+            self.assertEqual(len(chromium.launch_options), 1)
+            self.assertTrue(chromium.launch_options[0]["headless"])
+            self.assertIn(
+            "--disable-blink-features=AutomationControlled",
+            chromium.launch_options[0]["args"],
+            )
+            self.assertEqual(
+            chromium.launch_options[0]["ignore_default_args"], ["--enable-automation"]
+            )
             self.assertEqual(
                 browser.context_options,
                 [
                     {
                         "locale": "en-US",
                         "storage_state": str(state_path),
+                        "timezone_id": "Europe/Tallinn",
+                        "permissions": [],
                     }
                 ],
             )
@@ -172,6 +182,8 @@ class ChromiumSessionTests(unittest.TestCase):
                 {
                     "locale": "de-DE",
                     "storage_state": None,
+                    "timezone_id": "Europe/Tallinn",
+                    "permissions": [],
                     "viewport": {"width": 1280, "height": 900},
                     "user_agent": "TestAgent/1.0",
                 }

@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from selectolax.lexbor import LexborHTMLParser
 
-from viajante.browser import BrowserSessionConfig, ChromiumSession
+from viajante.browser import BrowserSessionConfig, ChromiumSession, env_config_kwargs
 from viajante.models import (
     FETCH_LANGUAGE,
     FETCH_LOCALE,
@@ -308,6 +308,7 @@ class BookingHotelsSource:
             currency=currency,
             viewport={"width": 1280, "height": 900},
             blocked_resource_types=BOOKING_BLOCKED_RESOURCE_TYPES,
+            **env_config_kwargs(),  # type: ignore[arg-type]
         )
         self._session = session or ChromiumSession(state_dir, self._config)
 

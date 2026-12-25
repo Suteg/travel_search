@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 from typing import Callable
 
-from viajante.browser import BrowserSessionConfig, ChromiumSession
+from viajante.browser import BrowserSessionConfig, ChromiumSession, env_config_kwargs
 from viajante.control import SearchDeadline, bounded_ms, checkpoint
 from viajante.google_flights import (
     GoogleFlightsBlocked,
@@ -44,6 +44,7 @@ def explore_session(
             currency=currency,
             country=country,
             proxy=proxy,
+            **env_config_kwargs(),  # type: ignore[arg-type]
         ),
     )
 
