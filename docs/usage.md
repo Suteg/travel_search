@@ -353,6 +353,28 @@ chmod 600 google-cookies.json
 VIAJANTE_GOOGLE_COOKIES_FILE=$PWD/google-cookies.json viajante flights ...
 ```
 
+Browser fetch (`--fetch browser`, `detail`, and the sweep warm-up) runs in a
+persistent Chromium profile: `--browser-profile-dir DIR`, else
+`VIAJANTE_BROWSER_PROFILE_DIR`, else `browser-profile/` in the state dir
+(0700). A profile you consented in by hand is recognized by Google;
+an ephemeral profile draws sync pages and 429s. Seed it once headed, then
+reuse it headless:
+
+```bash
+VIAJANTE_BROWSER_HEADED=1 viajante flights TLL-HEL:2027-02-12 --fetch browser --currency EUR
+# give Google's consents by hand in the window, let results load, close it
+viajante flights TLL-HEL:2027-02-12:2027-02-14 --trip rt --fetch browser --currency EUR
+```
+
+On a headless server, seed under Xvfb/VNC over an SSH tunnel the same way.
+An existing Chrome profile directory can be pointed at directly
+(`--browser-profile-dir /tmp/chrome-viajante`), but that Chrome must be
+closed first: a profile in use fails loudly instead of corrupting it.
+A fresh profile is seeded once from the legacy `pw_state_google.json`
+storage state when present; afterwards the profile owns the cookies.
+Booking keeps its own storage-state file and is unaffected. For MCP, set
+the env vars on the server process; no per-call profile path is needed.
+
 When Google answers with its intermediate sync (bot-check) page or a search
 form with both airports blank, the sweep clears the session's cookies —
 keeping SOCS — and retries once. Rate limits are never retried this way.

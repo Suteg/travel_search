@@ -15,7 +15,13 @@ from selectolax.lexbor import LexborHTMLParser
 if TYPE_CHECKING:  # the browser extra is optional
     from playwright.sync_api import Page, Response
 
-from viajante.browser import BrowserSessionConfig, ChromiumSession, playwright_available
+from viajante.browser import (
+    BrowserSessionConfig,
+    ChromiumSession,
+    browser_headed,
+    browser_profile_dir,
+    playwright_available,
+)
 from viajante.consent import save_browser_rejection
 from viajante.control import (
     SearchDeadline,
@@ -461,6 +467,8 @@ class GoogleFlightsSource:
             currency=currency,
             proxy=proxy,
             country=country,
+            profile_dir=browser_profile_dir(state_dir),
+            headed=browser_headed(),
         )
         self._session = session or ChromiumSession(state_dir, self._config)
         self._responses: list[Response] = []
@@ -1040,6 +1048,7 @@ def warm_google_search(
         )
     own_session = session is None
     if session is None:
+        warm_state_dir = state_dir or default_state_dir()
         config = BrowserSessionConfig(
             state_filename=STATE_FILENAME,
             locale=FETCH_LOCALE,
@@ -1047,8 +1056,10 @@ def warm_google_search(
             currency=currency,
             proxy=proxy,
             country=country,
+            profile_dir=browser_profile_dir(warm_state_dir),
+            headed=browser_headed(),
         )
-        session = ChromiumSession(state_dir or default_state_dir(), config)
+        session = ChromiumSession(warm_state_dir, config)
     page = session.new_page()
     statuses: list[int] = []
 

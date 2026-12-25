@@ -112,7 +112,11 @@ Consult [AGENT-MAP.md](AGENT-MAP.md) for the source and documentation paths rele
   failure, or a provider block. One narrow exception: a sync page (/sgsync) or
   blank-airports form triggers one headless-browser warm-up of the same URL
   (JS verification only, no fares read; state in pw_state_google.json, 0600),
-  then one sweep retry. Never on 429/rate-limit; unavailable browser extra is
+  then one sweep retry. Browser/detail/warm-up use a persistent Chromium
+  profile (`--browser-profile-dir` / `VIAJANTE_BROWSER_PROFILE_DIR`, default
+  `browser-profile/` in the state dir, 0700; `VIAJANTE_BROWSER_HEADED=1`
+  seeds consent by hand once, then headless reuses it; a profile in use
+  fails loudly). Never on 429/rate-limit; unavailable browser extra is
   named in the final error. Its `ds:1` data is extracted as balanced JSON and never
   executed. Do not fabricate an RPC envelope. Flights, dates, and flex send no
   unsigned shopping or calendar RPC. A status 13 on the explore catalog is recorded

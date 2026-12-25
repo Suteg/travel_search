@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +15,21 @@ if TYPE_CHECKING:  # the browser extra is optional; nothing here imports it at r
     from playwright.sync_api import Browser, BrowserContext, Page, Playwright
 
 BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
+PROFILE_DIR_ENV = "VIAJANTE_BROWSER_PROFILE_DIR"
+HEADED_ENV = "VIAJANTE_BROWSER_HEADED"
+
+
+class BrowserProfileLocked(RuntimeError):
+    """The persistent browser profile is already in use by another Chrome."""
+
+
+def browser_profile_dir(state_dir: Path) -> Path:
+    raw = os.environ.get(PROFILE_DIR_ENV, "").strip()
+    return Path(raw).expanduser() if raw else state_dir / "browser-profile"
+
+
+def browser_headed() -> bool:
+    return os.environ.get(HEADED_ENV, "").strip().casefold() in {"1", "true", "yes"}
 
 
 def _sync_playwright():
@@ -41,6 +57,8 @@ class BrowserSessionConfig:
     viewport: Optional[Mapping[str, int]] = None
     user_agent: Optional[str] = None
     proxy: Optional[str] = None
+    profile_dir: Optional[Path] = None
+    headed: bool = False
     blocked_resource_types: Optional[frozenset[str]] = None
 
     def blocked_types(self) -> frozenset[str]:
@@ -111,7 +129,10 @@ class ChromiumSession:
     def _start(self) -> None:
         playwright = _sync_playwright().start()
         self._pw = playwright
-        launch_options: dict[str, object] = {"headless": True}
+        if self._config.profile_dir is not None:
+            self._start_persistent(playwright)
+            return
+        launch_options: dict[str, object] = {"headless": not self._config.headed}
         if self._config.proxy:
             launch_options["proxy"] = _playwright_proxy(self._config.proxy)
         browser = playwright.chromium.launch(**launch_options)
@@ -125,6 +146,52 @@ class ChromiumSession:
         if self._config.user_agent is not None:
             options["user_agent"] = self._config.user_agent
         context = browser.new_context(**options)
+        context.route("**/*", self._block_heavy_resources)
+        self._context = context
+
+    def _start_persistent(self, playwright: Playwright) -> None:
+        profile = self._config.profile_dir
+        assert profile is not None
+        fresh = not (profile / "Default").exists()
+        profile.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            profile.chmod(0o700)
+        try:
+            context = playwright.chromium.launch_persistent_context(
+                str(profile),
+                headless=not self._config.headed,
+                locale=self._config.locale,
+                proxy=_playwright_proxy(self._config.proxy)  # type: ignore[arg-type]
+                if self._config.proxy
+                else None,
+                viewport=dict(self._config.viewport)  # type: ignore[arg-type]
+                if self._config.viewport
+                else None,
+                user_agent=self._config.user_agent,
+            )
+        except Exception as exc:
+            text = str(exc).casefold()
+            markers = (
+                "singletonlock",
+                "processsingleton",
+                "user data directory",
+                "profile is in use",
+                "already in use",
+            )
+            if any(m in text for m in markers):
+                raise BrowserProfileLocked(
+                    f"browser profile is in use: {profile} — close the Chrome "
+                    "using this profile first, then retry"
+                ) from exc
+            raise
+        if fresh and self._state_path.exists():
+            # One-time migration: seed a fresh profile from the legacy
+            # storage_state file; afterwards the profile owns the cookies.
+            with contextlib.suppress(Exception):
+                state = json.loads(self._state_path.read_text(encoding="utf-8"))
+                cookies = state.get("cookies") if isinstance(state, dict) else None
+                if cookies:
+                    context.add_cookies(cookies)
         context.route("**/*", self._block_heavy_resources)
         self._context = context
 

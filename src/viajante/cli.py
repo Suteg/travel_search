@@ -692,6 +692,20 @@ def _add_nights_flag(parser: argparse.ArgumentParser, *, help_text: str) -> None
     )
 
 
+def _add_browser_profile_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--browser-profile-dir",
+        default=None,
+        metavar="DIR",
+        help=(
+            "Persistent Chromium profile for --fetch browser/detail "
+            "(default: VIAJANTE_BROWSER_PROFILE_DIR or state_dir/browser-profile). "
+            "Seed consent once headed (VIAJANTE_BROWSER_HEADED=1), then reuse headless. "
+            "Close any Chrome using this profile first."
+        ),
+    )
+
+
 def _add_save_flag(
     parser: argparse.ArgumentParser, help_text: str = "Write JSON report atomically to FILE"
 ) -> None:
@@ -1661,6 +1675,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "auto uses public-page sweep (default auto)"
         ),
     )
+    _add_browser_profile_flag(flights)
     _add_owned_shop_filters(flights)
     _add_flight_only_filters(flights)
     flights.add_argument(
@@ -1842,6 +1857,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "detail is the Playwright DOM scrape. auto uses public-page sweep (default auto)"
         ),
     )
+    _add_browser_profile_flag(trip)
     _add_hotel_filter_flags(trip)
     _add_owned_shop_filters(trip)
     _add_nearby_flag(trip)
@@ -2166,6 +2182,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["auto", "sweep", "detail", "browser"],
         help="Fetch mode; defaults to the offer's own backend",
     )
+    _add_browser_profile_flag(recheck)
     recheck.add_argument(
         "--allow-loose-match",
         action="store_true",
@@ -2240,6 +2257,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         code = exc.code
         return 0 if code == 0 else 1
 
+    if getattr(args, "browser_profile_dir", None):
+        os.environ["VIAJANTE_BROWSER_PROFILE_DIR"] = args.browser_profile_dir
     try:
         if args.cmd == "flights":
             return _run_flights(args)
